@@ -1,0 +1,215 @@
+NOVA — People Memory + WhatsApp + GMeet/Gmail Plan
+====================================================
+
+SESSION GOAL
+------------
+1. People Memory — contacts store with name, number, email, aliases ("Parth Sir", "maa")
+2. WhatsApp integration — send messages via WhatsApp Web + pyautogui (no API)
+3. Google Meet + Gmail — create a meet link and distribute it via email + WhatsApp in one command
+
+KILLER USE CASE
+---------------
+"schedule a meeting today at 7pm for 'REX discussion', and send the links to Parth Sir and maa"
+→ NOVA creates a Meet link
+→ Emails it to their Gmail addresses (from people memory)
+→ WhatsApps it to their numbers (from people memory)
+
+
+====================================================
+FILES TO CREATE
+====================================================
+
+  core/people_memory.py       Contact CRUD, fuzzy name resolution, alias matching
+  data/people.json            Empty {} initial store
+  skills/__init__.py          Makes skills a package
+  skills/whatsapp_skill.py    WhatsApp Web pyautogui automation
+  skills/gmail_skill.py       Gmail API send (OAuth2)
+  skills/gmeet_skill.py       meet.new → capture URL + orchestrate distribution
+
+
+FILES TO MODIFY
+====================================================
+
+  core/commander.py       Import skills; add _last_speech_text state; 5 new _do_X() handlers;
+                          new regex patterns; _dispatch() branches
+  core/llm_manager.py    Add 5 actions to VALID_ACTIONS + Gemini intent prompt
+  core/memory_manager.py Add 'people'/'contacts' dispatch arm
+  requirements.txt        Add google-auth google-auth-oauthlib google-api-python-client
+
+
+====================================================
+PHASE 1 — PEOPLE MEMORY  (do first, everything depends on it)
+====================================================
+
+data/people.json schema (per entry):
+  {
+    "parth": {
+      "name": "parth",
+      "display_name": "Parth Sir",
+      "aliases": ["parth sir", "parth", "parth shrikant", "parth sir shrikant"],
+      "whatsapp": "+91XXXXXXXXXX",
+      "email": "parth@example.com",
+      "notes": ""
+    }
+  }
+
+core/people_memory.py — public functions:
+  resolve(name, threshold=0.6) → Optional[dict]
+      difflib.get_close_matches against all aliases across all contacts
+      returns the matching contact dict or None
+
+  remember(display_name, **fields) → str
+      upsert: key = _norm(display_name)
+      fields: whatsapp, email, notes, aliases
+      auto-adds display_name variants to aliases
+
+  forget(name) → str
+  update_field(name, field, value) → str
+  lookup_field(name, field) → Optional[str]
+  list_contacts() → str    (human-readable TTS summary)
+  add_alias(name, alias) → str
+
+Voice commands handled (new PEOPLE_OP action):
+  "remember Parth Sir's number is +91..."      → add, field=whatsapp
+  "add contact Parth Sir, number +91..."       → add, field=whatsapp
+  "Parth Sir's email is parth@..."             → add, field=email
+  "change Parth Sir's number to +91..."        → update, field=whatsapp
+  "what's Parth Sir's number"                  → lookup, field=whatsapp
+  "who do you know" / "list contacts"          → list
+  "forget/delete Parth Sir"                    → delete
+
+New action added everywhere (VALID_ACTIONS, Gemini prompt, patterns, dispatch):
+  PEOPLE_OP: {"op": "add|update|delete|forget|list|lookup",
+              "name": "parth sir", "field": "whatsapp|email|notes", "value": "..."}
+
+
+====================================================
+PHASE 2 — WHATSAPP
+====================================================
+
+skills/whatsapp_skill.py — send_whatsapp(contact_name, message, last_speech=""):
+  1. resolve contact from people_memory
+  2. build URL: https://web.whatsapp.com/send?phone={e164}&text={encoded_msg}
+     (the ?phone=&text= params pre-fill contact + message — no image detection needed)
+  3. open_url(wa_url) via existing browser.py
+  4. time.sleep(8.0) for WhatsApp Web load
+  5. _focus_window_by_title("WhatsApp")
+  6. pyautogui.press("enter")   ← message already pre-filled by URL param
+  7. return True, status_msg
+
+NOTE: Chrome Profile 8 (Reshal's) keeps WhatsApp Web signed in automatically.
+      First use requires manual QR scan; after that it stays signed in.
+
+Commander additions:
+  _last_speech_text: str = ""      captured after every dispatch loop iteration
+  _do_send_whatsapp(contact, msg)  handler
+
+Regex patterns:
+  "send this to Parth Sir on WhatsApp"           → SEND_WHATSAPP {send_last_response:true}
+  "send a message to Parth Sir on WhatsApp"      → SEND_WHATSAPP {message:""}
+  "WhatsApp maa: I'll be late"                   → SEND_WHATSAPP {message:"I'll be late"}
+
+New action:
+  SEND_WHATSAPP: {"contact": "parth sir", "message": "text", "send_last_response": false}
+
+
+====================================================
+PHASE 3 — GMAIL OAUTH
+====================================================
+
+One-time manual setup (user does once):
+  1. Google Cloud Console → enable Gmail API
+  2. OAuth credentials → Desktop app → download as config/google_credentials.json
+  3. pip install google-auth google-auth-oauthlib google-api-python-client
+  4. First run of gmail_skill opens browser once, saves token to data/google_token.json
+     (auto-refreshes after that, browser never opens again)
+
+skills/gmail_skill.py:
+  _TOKEN_FILE = data/google_token.json
+  _CREDS_FILE = config/google_credentials.json
+  _SCOPES = [gmail.send, calendar]  (calendar for future use)
+
+  get_gmail_service() → authenticated service object
+  send_email(to, subject, body, cc=[]) → (bool, str)
+
+Commander: _do_send_gmail(to_contact, to_email, subject, body)
+  resolves to_contact via people_memory.resolve()
+  falls back to to_email for direct addresses
+
+New action:
+  SEND_GMAIL: {"to_contact": "parth sir", "to_email": "", "subject": "...", "body": "..."}
+
+
+====================================================
+PHASE 4 — GOOGLE MEET LINK CREATION
+====================================================
+
+skills/gmeet_skill.py — create_meet_link(timeout=15.0) → Optional[str]:
+  1. open_url("https://meet.new")
+  2. time.sleep(6.0)   — wait for redirect to meet.google.com/xxx-xxx-xxx
+  3. _focus_window_by_title("Chrome")
+  4. pyautogui.hotkey("ctrl","l") → hotkey("ctrl","c")   — copy URL from address bar
+  5. read clipboard → validate regex match for meet.google.com/xxx-xxx-xxx
+  6. return url or None
+
+Commander: _do_create_meet() returns URL in CommandResult.message
+
+New action:
+  CREATE_MEET: {}
+
+
+====================================================
+PHASE 5 — SCHEDULE MEET ORCHESTRATION (compound command)
+====================================================
+
+Commander._do_schedule_meet(title, contacts, send_whatsapp, send_email):
+  1. Resolve all contacts from people_memory → fail fast on unknown names
+  2. call _do_create_meet() → get meet_url
+  3. for each resolved contact:
+       gmail_skill.send_email(email, "Google Meet: {title}", body_with_url)
+       whatsapp_skill.send_whatsapp(name, "Join '{title}': {meet_url}")
+  4. Compose summary speech:
+       "Created the meet for REX discussion. Sent links to Parth Sir and Maa."
+
+Regex pattern:
+  "schedule a meeting for 'REX discussion' and send links to Parth Sir and maa"
+  → SCHEDULE_MEET {title:"REX discussion", contacts:["parth sir","maa"],
+                   send_whatsapp:true, send_email:true}
+
+New action:
+  SCHEDULE_MEET: {"title": "...", "contacts": [...], "send_whatsapp": true, "send_email": true}
+
+
+====================================================
+MEMORY MANAGER ADDITION
+====================================================
+
+Add people dispatch arm in memory_manager.handle() so MEMORY_OP can also reach
+people_memory when LLM uses store="people" or "contacts":
+
+  if store in ("people", "contacts", "contact", "person"):
+      dispatch to people_memory.* based on op
+
+
+====================================================
+VERIFICATION ORDER
+====================================================
+
+1. python core/people_memory.py          — add, fuzzy resolve, lookup, delete standalone
+2. Voice/text: "remember Parth Sir's number is +91..." → "who do you know"
+3. python skills/whatsapp_skill.py       — opens Chrome, sends test msg (visual check)
+4. python skills/gmail_skill.py          — OAuth browser once, sends test email to self
+5. python skills/gmeet_skill.py          — prints valid meet.google.com URL
+6. Full end-to-end: "schedule a meeting for REX discussion and send links to Parth Sir"
+   → meet created + email in inbox + WhatsApp sent
+
+
+====================================================
+BUILD ORDER
+====================================================
+
+1. data/people.json + core/people_memory.py + commander PEOPLE_OP wiring
+2. skills/__init__.py + skills/whatsapp_skill.py + commander SEND_WHATSAPP wiring
+3. OAuth setup (manual) + skills/gmail_skill.py + commander SEND_GMAIL wiring
+4. skills/gmeet_skill.py CREATE_MEET
+5. skills/gmeet_skill.py SCHEDULE_MEET orchestration

@@ -1,0 +1,34 @@
+# NOVA Voice Assistant - Dependencies
+# Install with: pip install -r requirements.txt
+#
+# NOTE: torch/CUDA is already installed in the venv — do NOT reinstall
+# or it will be replaced with a CPU-only build. Keep that line commented.
+
+# Audio pipeline
+pyaudio
+vosk
+openai-whisper
+
+# PyTorch with CUDA — already installed, skip
+# torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu118
+
+# Text-to-speech
+pyttsx3
+
+# LLM
+google-generativeai
+
+# System control
+pyautogui
+pycaw
+pillow
+
+# Configuration
+pyyaml
+
+# Terminal UI
+colorama
+
+# HUD overlay
+PyQt6
+keyboard

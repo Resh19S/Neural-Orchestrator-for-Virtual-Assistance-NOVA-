@@ -1,0 +1,328 @@
+N.O.V.A — Neural Operational Voice Assistant
+==========================================
+Built by Reshal Dahima  //  Windows 11  //  Python 3.10+
+
+
+WHAT IS NOVA?
+-------------
+NOVA is a fully offline-capable, AI-powered desktop automation assistant built from
+scratch on Windows. It understands natural language, executes real OS-level commands,
+learns your habits over time, and operates through a sleek floating HUD overlay —
+no cloud dependency, no browser extension, no subscription required.
+
+This is not a smart speaker that sets timers. This is not a chatbot wrapped in a
+system-tray icon. NOVA is a genuine personal operating layer — it controls your machine,
+reads your screen, reasons about multi-step goals, and gets smarter every session.
+
+
+WHAT NOVA CAN DO (RIGHT NOW)
+-----------------------------
+System Control
+  - Open, close, and switch between applications (Chrome, VSCode, Discord, WhatsApp, etc.)
+  - Control volume, lock the machine, minimize all windows, take screenshots
+  - Open any folder or file — even ones it's never been told about (filesystem search)
+  - Create, move, delete files and folders with voice or text
+
+Browser & Web
+  - Google search, YouTube search, open any URL
+  - Site-specific search: "open github.com and search virtual assistant"
+  - Image search via Google Images
+  - News briefing: opens worldmonitor.app, scroll-captures 3 viewport frames, sends all frames to Gemini Vision simultaneously, speaks a 3-sentence topic-focused summary — zero manual interaction
+
+Autonomous Research Pipeline
+  - "Research quantum computing" → NOVA opens Google, performs 3 targeted searches,
+    reads each results page using Gemini Vision, synthesises a full structured report,
+    saves it to ~/research/quantum_computing.txt, and offers to open it for review
+  - No manual steps. No copy-paste. You ask, it delivers a file.
+
+Agentic Multi-Step Planning
+  - Decomposes complex goals into up to 6 sequential steps, each step's output feeding the next
+  - "Search for the latest on GPT-5 and tell me the top stories" →
+      NOVA searches Google → waits for page load → reads results with Gemini Vision → speaks summary
+  - Compound "and" commands always go through Gemini for true multi-intent parsing —
+    "open Chrome and open Spotify and set volume to 70" fires all three actions
+  - Stops gracefully if any step fails and reports exactly where it got stuck
+
+Screen Reading (Gemini Vision)
+  - "What does my screen say?" → captures screen, sends to Gemini Vision, speaks the answer
+  - Scroll-based multi-frame capture for long pages — multiple viewport frames sent as one Vision call
+  - Staleness protection: after a search, NOVA focuses Chrome before capturing; stale context (> 3 min)
+    is discarded so it never reads a tab you already closed
+  - Used automatically inside research, news briefing, and agentic plan pipelines
+
+Proactive Awareness (Activity Monitor)
+  - Background daemon watches your active window title every 15 seconds
+  - Two-tier detection: fast regex heuristic on title text first; only escalates to Gemini Vision
+    if the heuristic fires — keeps API calls near zero during normal use
+  - When you appear to be studying something (research paper, tutorial, documentation),
+    NOVA floats a suggestion banner: "▶ Research it" — one click fires the full research pipeline
+  - 30-minute cooldown per topic prevents repeat suggestions on the same subject
+  - Eye toggle in the HUD turns this feature on/off; DND moon toggle suppresses it temporarily
+  - Completely off by default — opt-in per session
+
+Memory & Learning
+  - Remembers folder locations, app paths, and URLs across sessions (JSON persistence)
+  - Learns startup habits: if you open VSCode + YouTube every morning, NOVA offers
+    "Want me to set up your usual workspace?" on first command
+  - Named protocols: record any sequence of actions as a protocol, replay with one command
+    (protocols stored as structured JSON — inspectable, editable, step-removable by voice)
+  - Named workspaces: save a full environment (apps + folders + URLs), load with one command
+  - Preferences and user profile: address style, response tone, personal title — all persistent
+  - Profile-locked Chrome: NOVA always opens your personal Chrome profile — no picker, no wrong account
+
+Voice Pipeline (optional, full offline)
+  - Wake word detection via Vosk (says "nova") — ~5% CPU, < 100ms latency
+  - Speech-to-text via OpenAI Whisper base model, GPU-accelerated (CUDA)
+  - Text-to-speech via pyttsx3 (Windows voices, fully offline)
+  - TTS mute toggle on the HUD — typewriter still runs visually, voice stays quiet
+
+Floating HUD Overlay
+  - Always-on-top frosted glass pill (340×36px idle, 660×175px expanded)
+  - Hover to expand, leave to auto-collapse after 5 seconds of inactivity
+  - Typewriter effect for NOVA's responses — holds expanded until typing completes
+  - Three persistent toggles on the pill: 🔇 TTS mute, 👁 activity monitor, 🌙 DND
+    — all state persists across restarts via merged JSON config writes
+  - Suggestion banner floats above pill when proactive awareness triggers — 12s auto-dismiss
+  - Ctrl+Space hotkey to expand/collapse from anywhere
+
+Context & Conversation
+  - Maintains a rolling session history — pronoun resolution, follow-up awareness
+  - "nevermind" / "nvm" cancels any pending confirmation or multi-step state instantly
+  - Greeting detection with time-aware responses (good morning / good afternoon / you're up late)
+  - Response length hints: casual greetings get 1-2 sentences; deep technical questions get full answers
+  - Research confirmation gate: "research X" asks first — "yes" fires the 3-source pipeline,
+    "no" falls back to a simple Google search — no accidental 30-second research runs
+
+
+HOW IT'S BUILT — THE TECHNICAL LAYER
+--------------------------------------
+Component          Technology         Notes
+-----------------  -----------------  ------------------------------------------
+Wake word          Vosk               Offline, ~40MB model, keyword "nova"
+Speech-to-text     OpenAI Whisper     Base model, GPU (CUDA), FP16
+Text-to-speech     pyttsx3            Offline Windows SAPI voices
+LLM / Intent       Google Gemini      Flash model via API; used for NLU + vision
+Vision / Screen    Gemini Vision      Multimodal — reads screenshots, scroll frames
+Activity monitor   Background thread  Title heuristic → Gemini Vision two-tier check
+HUD overlay        PyQt6              Frameless, DWM acrylic blur, Qt signals bridge
+OS automation      pyautogui          Scroll-capture, screen interaction
+Audio              PyAudio            Mic input stream with silence detection
+Persistence        JSON files         Locations, apps, protocols, workspaces, prefs
+
+
+ARCHITECTURE
+-------------
+NOVA uses a three-thread model:
+  Main thread       → Qt event loop (HUD)
+  Worker thread     → all NOVA logic (wake word, STT, LLM, commander)
+  Monitor thread    → background activity watch (daemon, low-CPU, exits with process)
+
+Commands flow: voice/text input → preprocessing →
+  [compound "and" check → if conjunction, skip local patterns, go straight to Gemini]
+  → local regex pattern matching (handles ~80% of commands with zero LLM latency)
+  → (if no match) Gemini intent extraction → Commander dispatch → action execution
+  → result spoken + shown in HUD.
+
+Pending-state machine: some commands enter a confirmation pending state
+(research, delete, shutdown, restart) — the next utterance is resolved against
+the pending context before normal routing runs. "nevermind" always unwinds all pending states.
+
+
+WHY NOVA IS DIFFERENT
+----------------------
+Most "voice assistants" are one of two things:
+  1. A cloud API wrapper — depends entirely on connectivity, can't touch your machine
+  2. A glorified if/else statement — handles 20 hardcoded commands, nothing else
+
+NOVA is neither. Here's the gap:
+
+  Feature                              NOVA       Alexa/Siri    Simple scripts
+  ------------------------------------ --------   ----------    ---------------
+  Runs offline (STT + TTS)             YES        NO            YES (limited)
+  Controls your actual desktop         YES        NO            YES (limited)
+  Reads the screen with vision         YES        NO            NO
+  Multi-step agentic planning          YES        NO            NO
+  Autonomous research pipeline         YES        NO            NO
+  Proactive awareness (monitors you)   YES        NO            NO
+  True compound command execution      YES        PARTIAL       NO
+  Learns your habits                   YES        NO            NO
+  Saves protocols / workspaces         YES        NO            NO
+  Remembers file locations             YES        NO            NO
+  Persistent preferences               YES        NO            NO
+  Floating HUD (no terminal)           YES        NO            NO
+  Full natural language (any phrasing) YES        PARTIAL       NO
+  Profile-locked browser launch        YES        N/A           NO
+
+The research pipeline alone puts NOVA in a different category: you say one sentence,
+and NOVA performs a full information-gathering cycle — multiple searches, vision-based
+reading, LLM synthesis, file output — and hands you a structured document.
+
+The proactive awareness layer goes further: NOVA is not waiting to be asked.
+It watches what you're doing, recognises when you're studying something, and offers
+to research it in the background — without interrupting what you're doing. That's not
+a voice-controlled tool. That's a thinking partner running alongside you.
+
+
+THE JUMP — HOW FAR AHEAD NOVA IS FROM TYPICAL GITHUB VAs
+----------------------------------------------------------
+Search GitHub for "python voice assistant" and you'll find hundreds of repos. They
+all follow the same template. Here's what that template looks like, and what NOVA
+does instead at every single layer:
+
+LAYER 1 — COMMAND UNDERSTANDING
+  Typical repo:
+    if "open youtube" in command: webbrowser.open("youtube.com")
+    if "what time" in command: print(datetime.now())
+    elif "open chrome" in command: os.startfile("chrome.exe")
+
+  NOVA:
+    Local regex pattern engine handles ~80% of commands with sub-200ms response.
+    For anything ambiguous or open-ended, Gemini extracts structured intent JSON.
+    Handles any phrasing — "launch chrome", "fire up the browser", "get chrome going"
+    all resolve to the same action. No brittle keyword matching. No hardcoded phrases.
+
+LAYER 2 — WHAT "OPEN" ACTUALLY MEANS
+  Typical repo:
+    webbrowser.open("https://youtube.com")
+    # done. browser opens. job done.
+
+  NOVA:
+    Opens Chrome, navigates to the URL, can then READ the page with Gemini Vision,
+    scroll through it, extract information, feed that into the next step of a plan,
+    and speak or write the result. "Open" is the start of a pipeline, not the end.
+
+LAYER 3 — MEMORY
+  Typical repo:
+    No memory. Every session starts from zero.
+    "Open my projects folder" → FileNotFoundError or hardcoded C:/Users/whoever/projects
+
+  NOVA:
+    Remembers every folder path it's ever searched for. Remembers learned app paths.
+    Learns your startup routine across sessions. Lets you name and save workspaces,
+    protocols, and URL shortcuts. "Open my projects folder" works on session 1 and
+    session 100, and if the path moves, NOVA searches and updates its own memory.
+
+LAYER 4 — INTELLIGENCE TIER
+  Typical repo:
+    Calls Wolfram Alpha for math. Calls weather API for weather.
+    Everything else: "Sorry, I didn't understand that."
+
+  NOVA:
+    Gemini handles every open-ended question with full context from the current session.
+    Pronoun resolution: "what about its history?" after asking about a topic works.
+    Response length adjusts to context — greetings get 1-2 sentences, research gets
+    a full structured document. The model knows who you are, your preferences, your title.
+
+LAYER 5 — MULTI-STEP GOALS
+  Typical repo:
+    Does not exist. One command = one action. Always.
+
+  NOVA:
+    "Search for the latest on GPT-5 and tell me the top stories" →
+      automatically decomposes into: SEARCH_GOOGLE → wait for load →
+      READ_SCREEN (Gemini Vision reads results) → speaks spoken summary.
+    "Research desmodromic engines" →
+      Gemini decides the right queries, visits pages, reads content, synthesises
+      a structured report, saves it to a file. Zero manual steps.
+    Steps chain output to input. If step 3 needs the result of step 2, it gets it.
+
+LAYER 6 — THE INTERFACE
+  Typical repo:
+    print("Listening...")
+    # or a tkinter window with a button that says "Click to speak"
+
+  NOVA:
+    Frameless frosted glass pill overlay, always on top, zero screen obstruction.
+    Hover to expand, leave to auto-collapse. Typewriter animation for responses.
+    DWM acrylic blur. Hotkey from anywhere. TTS toggle that persists across restarts.
+    Built on PyQt6 with a proper Qt signal bridge between the worker thread and UI.
+    The terminal is hidden entirely after startup.
+
+LAYER 7 — AUTONOMY
+  Typical repo:
+    Reactive only. Waits for command. Executes one thing. Reports back.
+    No concept of "I need to figure out the steps for this myself."
+
+  NOVA:
+    Given a goal, NOVA plans the steps, executes them in sequence, handles failures,
+    and reports the outcome — not just "done" but what it found, where it saved it,
+    and what you should do next. It can ask for confirmation, recover from partial
+    failures, and chain up to 6 real OS-level actions in a single spoken sentence.
+
+LAYER 8 — PROACTIVE INTELLIGENCE
+  Typical repo:
+    Does not exist. Concept is entirely absent.
+
+  NOVA:
+    A background daemon watches your active window title every 15 seconds.
+    When you open a research paper, watch a tutorial, or browse documentation,
+    NOVA notices — runs a two-tier check (fast regex heuristic first, Gemini Vision
+    only if needed) — and surfaces a suggestion banner on the HUD.
+    One click fires the full research pipeline in the background.
+    You stay in flow. NOVA does the research. It's waiting when you're ready.
+    This is what "thinking partner" means. Not reactive. Parallel.
+
+The gap is not incremental. Most GitHub VA repos are voice-controlled if/else trees
+dressed up with speech_recognition and pyttsx3. NOVA is an agentic system — it has
+intent understanding, memory, planning, vision, proactive awareness, and a real interface.
+The closest public equivalents require n8n, LangChain, browser automation frameworks,
+and weeks of setup. NOVA does it in one Python process, offline-capable, on your
+desktop, triggered by two words — or by nothing at all.
+
+
+ROADMAP — WHERE THIS IS GOING
+-------------------------------
+- Neural TTS voice (edge-tts en-US-GuyNeural) — replace robotic pyttsx3 with a natural voice
+- Deeper proactive research: monitor runs article body reads, not just search results
+- Proactive scheduling alerts: "you have a protocol due", "you usually open X around this time"
+- Calendar / email integration (Google Calendar, Gmail)
+- App-specific automation (type into forms, click UI elements via vision + pyautogui)
+- Multi-session memory with semantic search over past interactions
+- Faster local LLM fallback (Llama / Phi) for fully air-gapped operation
+
+
+Built with Python. Designed for one user. Engineered to feel like having an actual
+intelligent assistant — not a search bar with a microphone.
+
+
+COMPETITIVE POSITIONING
+------------------------
+
+VS CLAUDE CODE (COWORK)
+  Feature                        NOVA          Claude Code + Cowork
+  -----------------------------  ------------  --------------------
+  Interface                      Floating HUD  Terminal / IDE
+  Voice control                  YES           NO
+  OS automation                  YES           Limited (shell only)
+  Screen reading (Vision)        YES           NO
+  Proactive awareness            YES           NO
+  Parallel tasks (Cowork-style)  NOT YET       YES
+  Code understanding             NO            Deep
+  File editing precision         Basic         Full refactor
+  Memory across sessions         YES           NO
+  Works offline (STT/TTS)        YES           NO
+  Browser automation             YES           NO
+
+VS OPENCLAW
+  Feature                        NOVA          OpenClaw
+  -----------------------------  ------------  --------
+  Interface                      Voice + HUD   WhatsApp / Telegram / chat
+  Email (Gmail)                  NOT YET       YES (core feature)
+  Calendar                       NOT YET       YES (core feature)
+  Flight check-in                NO            YES
+  OS control (apps, files, etc)  YES           NO
+  Voice pipeline (offline)       YES           NO
+  Screen reading (Vision)        YES           NO
+  Browser automation             YES           NO
+  Proactive desktop awareness    YES           NO
+  Memory / learning              YES (deep)    Unknown
+  Works offline                  YES           NO (cloud-dependent)
+  File management                YES           NO
+  Lives on your machine          YES           NO (runs in their cloud)
+
+  Gap to close: Gmail API + Google Calendar.
+  Add those two and NOVA does everything OpenClaw does — plus everything
+  OpenClaw can never do (OS control, voice, screen reading, offline).
+
+
+NOVA  //  v10.0  //  github.com/reshaldahima/NOVA

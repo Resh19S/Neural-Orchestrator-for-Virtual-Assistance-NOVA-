@@ -1,0 +1,32 @@
+{
+  "dev": {
+    "apps": ["chrome", "discord"],
+    "folders": [],
+    "urls": [],
+    "vscode": ["nova"]
+  },
+  "internship": {
+    "apps": ["chrome", "discord"],
+    "folders": [],
+    "urls": [],
+    "vscode": ["rex"]
+  },
+  "gaming": {
+    "apps": ["steam", "discord"],
+    "folders": ["games"],
+    "urls": [],
+    "vscode": []
+  },
+  "research": {
+    "apps": ["chrome"],
+    "folders": [],
+    "urls": ["perplexity", "claude"],
+    "vscode": []
+  },
+  "chill": {
+    "apps": ["discord", "vlc"],
+    "folders": [],
+    "urls": ["youtube"],
+    "vscode": []
+  }
+}
