@@ -381,7 +381,7 @@ class LLMManager:
         # Use local backend for intent parsing when appropriate
         if self._use_local():
             logger.debug("get_intents: using Ollama")
-            raw = self._ollama.generate(prompt, timeout=self.config.timeout)
+            raw = self._ollama.generate(prompt, timeout=max(self.config.timeout, 25.0))
             if raw is None:
                 logger.warning("Ollama failed for get_intents — falling back to Gemini")
                 self._ollama_available = False
