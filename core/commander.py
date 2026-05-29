@@ -393,7 +393,7 @@ class Commander:
                 params = intent.get("parameters", {})
                 if action not in ("ANSWER", "UNKNOWN", "END_SESSION", "PLAN", "READ_SCREEN", "READ_NEWS",
                                   "EXECUTE_PROTOCOL", "SAVE_PROTOCOL", "LIST_PROTOCOLS", "CLEAR_STARTUP",
-                                  "RESEARCH", "WRITE_FILE"):
+                                  "RESEARCH", "WRITE_FILE", "SESSION_MEMORY"):
                     self.tracker.record(action, params)
             if not r.success:
                 break
@@ -539,6 +539,12 @@ class Commander:
                     extra=params.get("extra", {}),
                 )
 
+            elif action == "SESSION_MEMORY":
+                return self._do_session_memory(
+                    op=params.get("op", "save"),
+                    content=params.get("content", ""),
+                )
+
             elif action == "WORKSPACE_LOAD":
                 return self._do_workspace_load(params.get("name", ""))
 
@@ -598,6 +604,9 @@ class Commander:
                     context_str = self.context.get_context_string()
                     length_hint = intent.get("length_hint", "auto")
                     response_text = self.llm.generate_response(original_text, context_str, length_hint=length_hint)
+                # Heuristic: check if the user's input contained a save-worthy statement
+                from core.session_memory import async_detect_and_save
+                async_detect_and_save(original_text, response_text)
                 return CommandResult(True, f"Answer: {response_text}", True, response_text)
 
             elif action == "SET_MODE":
@@ -1182,6 +1191,49 @@ class Commander:
         self._pending_suggestions = []
         return CommandResult(True, "Startup history cleared", True,
             "Done. I've wiped the startup routine. I'll learn a new one as you use NOVA.")
+
+    def _do_session_memory(self, op: str, content: str) -> CommandResult:
+        """Handle explicit cross-session memory commands."""
+        from core import session_memory as sm
+        op = op.lower().strip()
+
+        if op in ("save", "remember", "add"):
+            if not content:
+                return CommandResult(False, "Nothing to remember", True, "What would you like me to remember, Sir?")
+            mem_type = "preference" if any(
+                w in content.lower() for w in ("prefer", "like", "always", "never", "want")
+            ) else "fact"
+            sm.remember(content, memory_type=mem_type)
+            return CommandResult(True, f"Memory saved: {content[:60]}", True, f"Got it, Sir. I'll remember that.")
+
+        elif op in ("forget", "delete", "remove"):
+            if not content:
+                return CommandResult(False, "Nothing specified to forget", True, "What should I forget, Sir?")
+            removed = sm.forget_by_content(content)
+            if removed:
+                return CommandResult(True, f"Forgot {removed} memory entries matching '{content}'", True,
+                                     f"Done. I've forgotten that, Sir.")
+            return CommandResult(False, f"No memory found matching '{content}'", True,
+                                 f"I don't have anything saved about '{content}', Sir.")
+
+        elif op in ("list", "show", "what do you know", "what do you remember"):
+            entries = sm.list_all()
+            if not entries:
+                return CommandResult(True, "No memories saved", True, "I don't have any persistent memories saved yet, Sir.")
+            lines = [f"[{e['type']}] {e['content']}" for e in entries[:10]]
+            summary = " | ".join(lines)
+            spoken = f"I have {len(entries)} memories saved. The most relevant: {lines[0]}." if lines else "No memories yet."
+            return CommandResult(True, f"Memories ({len(entries)}): {summary}", True, spoken)
+
+        elif op in ("clear", "wipe", "reset all"):
+            import os
+            try:
+                os.remove(sm._DATA_PATH)
+            except Exception:
+                pass
+            return CommandResult(True, "All session memories cleared", True, "Done. I've wiped all persistent memories, Sir.")
+
+        return CommandResult(False, f"Unknown memory op: {op}", True, "I didn't understand that memory command, Sir.")
 
     def _do_memory_op(self, store: str, op: str, target: str,
                       value: str = "", extra: dict = None) -> CommandResult:
@@ -1881,6 +1933,32 @@ def _build_patterns() -> list[_PatternEntry]:
         r"(?:clear|reset|wipe|forget|delete|remove)\s+(?:my\s+)?(?:startup\s+(?:routine|suggestion|pattern|habit)|workspace\s+suggestion|morning\s+routine)",
         "CLEAR_STARTUP",
         lambda m: {},
+    )
+
+    # Session memory — explicit save/forget/list commands
+    # Must be before ANSWER so "remember that..." doesn't fall through to generic Q&A
+    add(
+        r"^(?:remember|note|save|store)\s+(?:that\s+|this[:\s]+)?(.+)$",
+        "SESSION_MEMORY",
+        lambda m: {"op": "save", "content": m.group(1).strip()},
+    )
+    add(
+        r"^(?:don'?t\s+forget\s+(?:that\s+)?|make\s+a\s+note\s+(?:that\s+)?)(.+)$",
+        "SESSION_MEMORY",
+        lambda m: {"op": "save", "content": m.group(1).strip()},
+    )
+    add(
+        r"^(?:forget|delete|remove)\s+(?:that\s+)?(?:memory|note|fact|preference)?\s*[:\-]?\s*(.+)$",
+        "SESSION_MEMORY",
+        lambda m: {"op": "forget", "content": m.group(1).strip()},
+    )
+    add(
+        r"^(?:what\s+do\s+you\s+(?:remember|know)\s+about\s+me"
+        r"|show\s+(?:my\s+)?(?:memories|saved\s+notes|what\s+you\s+know)"
+        r"|list\s+(?:my\s+)?memories"
+        r"|what\s+have\s+you\s+(?:saved|remembered))\s*[?]?\s*$",
+        "SESSION_MEMORY",
+        lambda m: {"op": "list", "content": ""},
     )
 
     # News reader — must be before ANSWER to intercept "what's happening in tech" etc.

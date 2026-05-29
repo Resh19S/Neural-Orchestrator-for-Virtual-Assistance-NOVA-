@@ -40,10 +40,11 @@ VALID_ACTIONS = {
     "SAVE_URL", "OPEN_URL_SHORTCUT", "URL_OP",
     "SEARCH_HISTORY_QUERY", "PERSONALITY_CHANGE",
     "RESEARCH", "WRITE_FILE",
+    "SESSION_MEMORY",
     "UNKNOWN",
 }
 
-def _build_system_context(profile: "UserProfileConfig") -> str:
+def _build_system_context(profile: "UserProfileConfig", memory_block: str = "") -> str:
     """
     Build the system context block injected at the top of every Gemini prompt.
     Returns empty string if no profile fields are set.
@@ -63,6 +64,9 @@ def _build_system_context(profile: "UserProfileConfig") -> str:
     if profile.preferences:
         prefs = "; ".join(profile.preferences)
         lines.append(f"User preferences: {prefs}.")
+    if memory_block:
+        lines.append("")
+        lines.append(memory_block)
     return "\n".join(lines)
 
 
@@ -290,12 +294,14 @@ class LLMManager:
         Raises:
             EnvironmentError: If GEMINI_API_KEY is not set and backend needs Gemini.
         """
+        from core import session_memory as _sm
         api_key = get_gemini_api_key()
         self.client = genai.Client(api_key=api_key)
         self.config = config
         self._last_call_time = 0.0
         self._user_profile = user_profile
-        self._system_context = _build_system_context(user_profile) if user_profile else ""
+        _mem_block = _sm.get_context_block()
+        self._system_context = _build_system_context(user_profile, _mem_block) if user_profile else _mem_block
         self._ollama = OllamaBackend(model=config.ollama_model)
         self._ollama_available: Optional[bool] = None  # lazy-checked on first use
         logger.info(f"LLM manager initialized (gemini: {config.model}, ollama: {config.ollama_model}, backend: {config.backend})")
@@ -352,8 +358,9 @@ class LLMManager:
 
     def reload_profile(self, profile: "UserProfileConfig") -> None:
         """Hot-reload user profile into system context — no restart needed."""
+        from core import session_memory as _sm
         self._user_profile = profile
-        self._system_context = _build_system_context(profile)
+        self._system_context = _build_system_context(profile, _sm.get_context_block())
         logger.info("LLM system context reloaded with updated profile")
 
     def get_intents(self, command_text: str, context: str = "") -> list[dict]:
