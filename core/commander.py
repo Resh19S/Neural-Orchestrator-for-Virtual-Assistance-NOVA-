@@ -872,6 +872,8 @@ class Commander:
             if _Path(remembered).exists():
                 subprocess.Popen(["explorer.exe", remembered])
                 self._last_folder_context = remembered
+                from core import context_graph as _cg
+                _cg.update_focus(_cg.infer_focus_from_path(remembered) or path, remembered)
                 return CommandResult(True, f"Opened folder: {remembered}")
             else:
                 location_memory.forget(path)
@@ -954,6 +956,8 @@ class Commander:
         success = apps.open_in_vscode(resolved)
         if success:
             display = file_manager.get_path_display(resolved)
+            from core import context_graph as _cg
+            _cg.update_focus(_cg.infer_focus_from_path(resolved) or path, resolved)
             return CommandResult(True, f"Opened in VS Code: {display}", True, f"Opened {path} in VS Code.")
         return CommandResult(False, f"Failed to open VS Code for: {resolved}", True, "Couldn't open VS Code.")
 
@@ -1157,6 +1161,8 @@ class Commander:
                 return CommandResult(False, f"Protocol '{name}' failed at step {i}", True,
                                      f"Protocol {name} hit a problem at step {i}.")
 
+        from core import context_graph as _cg
+        _cg.update_mode(name)
         return CommandResult(True, f"Protocol executed: {name}", True, f"Protocol {name} complete.")
 
     def _do_save_protocol(self, name: str) -> CommandResult:
@@ -1481,6 +1487,8 @@ class Commander:
         if not topic:
             return CommandResult(False, "No topic", True, "What topic should I research?")
 
+        from core import context_graph as _cg
+        _thread_id = _cg.add_pending_thread(f"Research on: {topic}")
         logger.info(f"Research started: '{topic}'")
 
         # ── Step 1: Gemini decides the research strategy ──────────────────────
@@ -1563,6 +1571,7 @@ class Commander:
 
         display = file_manager.get_path_display(str(out_path))
         self._last_research_path = str(out_path)
+        _cg.resolve_thread(_thread_id)
 
         title = (getattr(getattr(self.llm, "_user_profile", None), "title", None) or "sir")
         speech = (

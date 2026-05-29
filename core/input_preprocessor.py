@@ -7,6 +7,8 @@ Handles:
   - Pronoun resolution ("open it", "open that") from recent context
   - Hyphen/underscore/space unification in potential folder/app names
   - Filler word removal at sentence boundaries
+  - Intent extraction: strips context/info preamble from compound sentences,
+    saves extracted context to session memory + context graph automatically
 """
 
 import re
@@ -59,6 +61,121 @@ _IN_VSCODE_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
+# ── Intent extractor patterns ─────────────────────────────────────────────────
+# Matches preamble clauses that carry context but wrap a real command.
+# Each pattern: (context_group, command_group) — both may be None if not captured.
+
+# "I'll be working on X today, <command>"
+# "I'm going to work on X, <command>"
+# Also matches Whisper no-apostrophe variants: "ill be", "im going to"
+# Context clause ends at: ", <cmd_verb>", "so <cmd_verb>", "today so/and <cmd_verb>"
+_WORKING_ON_RE = re.compile(
+    r"^i(?:'?ll| will| am| m going to| plan to)\s+(?:be\s+)?"
+    r"(?:work(?:ing)?|focus(?:ing)?|start(?:ing)?|continu(?:e|ing))\s+on\s+(?:the\s+)?"
+    r"(.+?)"  # context: project/task name
+    r"(?:\s+today)??"  # optional "today"
+    r"(?:[,;]\s*|\s+so\s+|\s+and\s+)"  # separator
+    r"(?:can\s+you\s+|could\s+you\s+|will\s+you\s+|please\s+)?"
+    r"((?:open|close|run|launch|search|play|create|find|show|set|take|read|load|execute).+)$",
+    re.IGNORECASE,
+)
+
+# "just a heads up / by the way — <context>, also <command>"
+# Note: "since we're on the topic" is excluded — it has no context clause, just command
+_HEADS_UP_RE = re.compile(
+    r"^(?:just\s+(?:a\s+)?(?:heads?\s+up|so\s+you\s+know|fyi|to\s+let\s+you\s+know)"
+    r"|by\s+the\s+way"
+    r"|also[,\s]|oh\s+and[,\s])"
+    r"[,\s]+(.+?)(?:[,;]\s*(?:also\s+|and\s+)?(.+))?$",
+    re.IGNORECASE,
+)
+
+# "today I want to / today let's <command>" — no context, just softened command
+_TODAY_RE = re.compile(
+    r"^(?:today\s+(?:i\s+(?:want|need|would\s+like)\s+(?:to\s+|you\s+to\s+)"
+    r"|let(?:'s|\s+us)\s+|we\s+(?:should|need\s+to)\s+)|"
+    r"right\s+now\s+(?:i\s+(?:want|need)\s+(?:to\s+)?|(?:can\s+you\s+)?)|"
+    r"quickly[,\s]+)(.+)$",
+    re.IGNORECASE,
+)
+
+# Connector words that join context clause to command clause
+_CONTEXT_CONNECTORS = re.compile(
+    r"[,;]\s*(?:so\s+(?:can\s+you\s+|could\s+you\s+|will\s+you\s+|please\s+)?|"
+    r"(?:can|could|will|would)\s+you\s+(?:please\s+)?|"
+    r"also\s+|and\s+(?:also\s+)?|please\s+)",
+    re.IGNORECASE,
+)
+
+
+def extract_intent(text: str) -> tuple[str, Optional[str]]:
+    """
+    Split a compound sentence into (command, context_info).
+
+    Returns:
+        (command, context) where:
+          - command is the actionable part to route through NOVA
+          - context is the informational part to save (or None)
+
+    Examples:
+        "I'll be working on Nova today, open nova folder"
+          → ("open nova folder", "working on Nova today")
+
+        "just a heads up I moved internship to desktop, open it"
+          → ("open it", "I moved internship to desktop")
+
+        "quickly open chrome"
+          → ("open chrome", None)
+
+        "open nova folder"
+          → ("open nova folder", None)   ← no change, pass through
+    """
+    stripped = text.strip()
+
+    # Pattern 1: "I'll be working on X [, command]"
+    m = _WORKING_ON_RE.match(stripped)
+    if m:
+        context_part = m.group(1).strip() if m.group(1) else None
+        command_part = m.group(2).strip() if m.group(2) else None
+        if context_part and command_part:
+            return command_part, f"working on {context_part}"
+        elif context_part:
+            # Pure context statement, no embedded command
+            return stripped, f"working on {context_part}"
+
+    # Pattern 2: "heads up / by the way [, context, command]"
+    m = _HEADS_UP_RE.match(stripped)
+    if m:
+        context_part = m.group(1).strip() if m.group(1) else None
+        command_part = m.group(2).strip() if m.group(2) else None
+        if context_part and command_part:
+            return command_part, context_part
+        elif context_part:
+            return stripped, context_part
+
+    # Pattern 3: "today I want to / right now / quickly <command>"
+    m = _TODAY_RE.match(stripped)
+    if m and m.group(1):
+        return m.group(1).strip(), None
+
+    # Pattern 4: generic "context clause, command clause" split on connector
+    # Only fires when the text is long enough to suggest a preamble
+    if len(stripped) > 40 and _CONTEXT_CONNECTORS.search(stripped):
+        parts = _CONTEXT_CONNECTORS.split(stripped, maxsplit=1)
+        if len(parts) == 2:
+            left, right = parts[0].strip(), parts[1].strip()
+            # Left is context if it doesn't look like a command by itself
+            _CMD_STARTERS = re.compile(
+                r"^(?:open|close|search|play|create|delete|move|launch|run|set|"
+                r"take|lock|shutdown|restart|list|show|find|save|load|research|"
+                r"read|clear|forget|remember|note)\b",
+                re.IGNORECASE,
+            )
+            if not _CMD_STARTERS.match(left) and _CMD_STARTERS.match(right):
+                return right, left
+
+    return stripped, None
+
 
 def preprocess(text: str, context_manager=None) -> str:
     """
@@ -75,6 +192,16 @@ def preprocess(text: str, context_manager=None) -> str:
         return text
 
     result = text.strip()
+
+    # 0. Intent extraction — strip context preamble, save it to memory/graph
+    # Only runs on longer inputs to avoid false splits on short commands
+    if len(result) > 25:
+        clean_cmd, context_info = extract_intent(result)
+        if context_info and clean_cmd != result:
+            logger.debug(f"Intent extracted: context='{context_info[:60]}' cmd='{clean_cmd[:60]}'")
+            result = clean_cmd
+            # Save extracted context asynchronously — never blocks
+            _save_extracted_context(context_info)
 
     # 1. Strip politeness wrappers
     result = _POLITENESS_PREFIX.sub("", result).strip()
@@ -94,6 +221,23 @@ def preprocess(text: str, context_manager=None) -> str:
 
     logger.debug(f"Preprocessed: '{text}' → '{result}'")
     return result
+
+
+def _save_extracted_context(context_info: str) -> None:
+    """Save extracted context to session memory and context graph. Fire-and-forget."""
+    def _save():
+        try:
+            from core.session_memory import remember
+            from core import context_graph as cg
+            remember(context_info, memory_type="context")
+            # If it mentions a project, update focus
+            hint = cg.infer_focus_from_path(context_info)
+            if hint:
+                cg.update_focus(hint)
+        except Exception as e:
+            logger.debug(f"_save_extracted_context error: {e}")
+    import threading
+    threading.Thread(target=_save, daemon=True, name="ctx-save").start()
 
 
 def _resolve_pronoun(text: str, context_manager) -> Optional[str]:

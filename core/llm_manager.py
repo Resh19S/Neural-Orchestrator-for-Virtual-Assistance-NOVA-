@@ -295,12 +295,13 @@ class LLMManager:
             EnvironmentError: If GEMINI_API_KEY is not set and backend needs Gemini.
         """
         from core import session_memory as _sm
+        from core import context_graph as _cg
         api_key = get_gemini_api_key()
         self.client = genai.Client(api_key=api_key)
         self.config = config
         self._last_call_time = 0.0
         self._user_profile = user_profile
-        _mem_block = _sm.get_context_block()
+        _mem_block = "\n\n".join(filter(None, [_sm.get_context_block(), _cg.get_context_block()]))
         self._system_context = _build_system_context(user_profile, _mem_block) if user_profile else _mem_block
         self._ollama = OllamaBackend(model=config.ollama_model)
         self._ollama_available: Optional[bool] = None  # lazy-checked on first use
@@ -359,8 +360,10 @@ class LLMManager:
     def reload_profile(self, profile: "UserProfileConfig") -> None:
         """Hot-reload user profile into system context — no restart needed."""
         from core import session_memory as _sm
+        from core import context_graph as _cg
         self._user_profile = profile
-        self._system_context = _build_system_context(profile, _sm.get_context_block())
+        _mem_block = "\n\n".join(filter(None, [_sm.get_context_block(), _cg.get_context_block()]))
+        self._system_context = _build_system_context(profile, _mem_block)
         logger.info("LLM system context reloaded with updated profile")
 
     def get_intents(self, command_text: str, context: str = "") -> list[dict]:

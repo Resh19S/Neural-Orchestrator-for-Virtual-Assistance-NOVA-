@@ -160,6 +160,13 @@ class ActivityMonitor:
 
         self._cooldowns[confirmed_slug] = now
 
+        # Update context graph with what the user is reading/studying
+        try:
+            from core import context_graph as _cg
+            _cg.update_focus(confirmed_topic)
+        except Exception:
+            pass
+
         if self._dnd:
             logger.debug(f"DND active — suppressing suggestion for '{confirmed_topic}'")
             return
