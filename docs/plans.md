@@ -427,3 +427,43 @@ Not just send — draft, attach, reply, with full people memory backing it.
 1. HUD 
 2. convo 
 3. 
+
+---
+
+## Phase I — Formal Tool Registry (Architecture Upgrade)
+*Replace hardcoded "fetch then inject" logic with a declarative tool system*
+
+### The problem it solves
+Currently every action that needs data has bespoke logic: `LIST_FILES` reads the directory,
+`READ_SCREEN` takes a screenshot, `MEMORY_OP` reads JSON — each wired manually into commander.
+Adding a new data source means touching commander, the LLM prompt, and the dispatch block.
+
+A formal tool registry inverts this: Gemini declares what data it needs, NOVA fetches it,
+Gemini reasons over the result. Same pattern as Claude tool use / ChatGPT plugins — but local.
+
+### How it works
+```
+User: "which of my projects haven't been touched in a month?"
+  → Gemini: I need tool=list_directory(path="C:/projects")
+  → NOVA executes, returns file list with modification dates
+  → Gemini reasons over result → natural language answer
+```
+
+### Why it matters
+- Adding a new data source = register one tool, zero commander changes
+- Gemini can chain tools autonomously (read dir → read file → summarise)
+- Eliminates the "hardcoded inject" pattern that's already scattered across 8 actions
+- Foundation for true agentic behaviour — NOVA can solve novel problems by composing tools
+
+| # | Task | What it does |
+|---|---|---|
+| I1 | `tool_registry.py` | Declarative tool definitions: name, description, params schema, executor fn |
+| I2 | Tool-aware LLM prompt | Gemini prompt includes available tools + structured tool-call output format |
+| I3 | Tool execution loop | Commander runs tool calls, feeds results back to Gemini until final answer |
+| I4 | Migrate existing actions | Port READ_SCREEN, LIST_FILES, MEMORY_OP, RESEARCH to tool pattern |
+| I5 | Tool chaining | Multi-hop: Gemini calls tool A, gets result, calls tool B with that result |
+
+**Complexity:** 🔴 High — architectural change, needs careful migration to avoid breaking existing flows.
+**When to do it:** After Phase D (parallel tasks) — the tool loop and task runner share similar concurrency concerns.
+
+**Unlocks:** Any "NOVA can't do X because it can't see Y" problem becomes "register a tool for Y" — one file change.
