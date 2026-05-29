@@ -224,18 +224,51 @@ def preprocess(text: str, context_manager=None) -> str:
 
 
 def _save_extracted_context(context_info: str) -> None:
-    """Save extracted context to session memory and context graph. Fire-and-forget."""
+    """
+    Save extracted context to session memory, context graph, and — if the
+    context encodes a structured action (location update, preference) — dispatch
+    that action directly so learned_locations.json / config actually gets updated.
+    Fire-and-forget, never blocks the command pipeline.
+    """
     def _save():
         try:
             from core.session_memory import remember
             from core import context_graph as cg
+
+            # Always save as plain text context
             remember(context_info, memory_type="context")
-            # If it mentions a project, update focus
+
+            # Update context graph focus if a project is mentioned
             hint = cg.infer_focus_from_path(context_info)
             if hint:
                 cg.update_focus(hint)
+
+            # Try to dispatch the context as a structured action —
+            # e.g. "I moved internship to desktop" → MEMORY_OP locations update
+            # This is what actually writes learned_locations.json
+            try:
+                from core.commander import _build_patterns, _try_local_match
+                patterns = _build_patterns()
+                intent = _try_local_match(context_info, patterns)
+                if intent and intent.get("action") in (
+                    "MEMORY_OP", "SESSION_MEMORY",
+                ):
+                    # Lazy import to avoid circular — commander imports preprocessor
+                    import core.commander as _cmd_mod
+                    # Only dispatch if a Commander singleton exists (NOVA is running)
+                    commander = getattr(_cmd_mod, "_active_commander", None)
+                    if commander is not None:
+                        result = commander._dispatch(intent, context_info)
+                        logger.debug(
+                            f"Context action dispatched: {intent['action']} → "
+                            f"{'ok' if result.success else 'fail'}: {result.message[:60]}"
+                        )
+            except Exception as e:
+                logger.debug(f"Context action dispatch skipped: {e}")
+
         except Exception as e:
             logger.debug(f"_save_extracted_context error: {e}")
+
     import threading
     threading.Thread(target=_save, daemon=True, name="ctx-save").start()
 

@@ -79,6 +79,9 @@ class Commander:
         self._intent_matcher = get_matcher()
         import threading as _t
         _t.Thread(target=self._intent_matcher.warmup, daemon=True, name="intent-matcher-warmup").start()
+        # Register globally so _save_extracted_context can dispatch structured context actions
+        import core.commander as _self_mod
+        _self_mod._active_commander = self
         self._pending_suggestions: list[dict] = []  # awaiting yes/no confirmation
         self._pending_path_learn: Optional[tuple[str, str]] = None  # (folder name, action: "explorer"|"vscode")
         self._last_intents: list[dict] = []  # last dispatched intent sequence (for protocol saving)
