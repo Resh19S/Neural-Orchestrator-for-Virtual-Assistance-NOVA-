@@ -149,15 +149,30 @@ def forget(entry_id: str) -> bool:
 
 
 def forget_by_content(keyword: str) -> int:
-    """Delete all entries whose content contains keyword. Returns count removed."""
-    keyword_lower = keyword.lower()
+    """
+    Delete entries whose content matches keyword.
+    Fuzzy: any word in the keyword must appear in the entry content.
+    e.g. "the opera preference" → matches "I prefer Opera over Chrome"
+         because "opera" appears in both.
+    """
+    # Strip filler words and split into meaningful tokens
+    _FILLER = {"the", "a", "an", "that", "this", "my", "your", "about",
+               "for", "of", "in", "on", "at", "to", "and", "or", "is",
+               "preference", "memory", "note", "fact"}
+    tokens = [w for w in keyword.lower().split() if w not in _FILLER and len(w) > 2]
+    if not tokens:
+        return 0
+
     with _WRITE_LOCK:
         entries = _load()
-        kept = [e for e in entries if keyword_lower not in e.get("content", "").lower()]
+        def _matches(entry: dict) -> bool:
+            content_lower = entry.get("content", "").lower()
+            return any(tok in content_lower for tok in tokens)
+        kept = [e for e in entries if not _matches(e)]
         removed = len(entries) - len(kept)
         if removed:
             _save(kept)
-            logger.info(f"session_memory: removed {removed} entries matching '{keyword}'")
+            logger.info(f"session_memory: removed {removed} entries matching tokens {tokens}")
         return removed
 
 

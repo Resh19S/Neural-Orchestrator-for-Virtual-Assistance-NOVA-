@@ -1906,7 +1906,7 @@ def _build_patterns() -> list[_PatternEntry]:
 
     # Minimize all
     add(
-        r"(?:minimize|show)\s+(?:all(?:\s+windows)?|desktop)",
+        r"(?:minimize\s+(?:all(?:\s+windows)?|desktop)|show\s+(?:all\s+windows|desktop))",
         "MINIMIZE_ALL",
         lambda m: {},
     )
@@ -1947,16 +1947,26 @@ def _build_patterns() -> list[_PatternEntry]:
         "SESSION_MEMORY",
         lambda m: {"op": "save", "content": m.group(1).strip()},
     )
+    # Behavioural preferences — "from now on X", "always X", "never X", "I prefer X"
+    # Must be before PERSONALITY_CHANGE which also catches these phrases
+    add(
+        r"^(?:from\s+now\s+on\s+|i\s+(?:prefer|want|like|need)\s+(?:you\s+to\s+)?|"
+        r"always\s+|never\s+|i\s+don'?t\s+(?:want|like)\s+(?:you\s+to\s+)?)(.{8,120})$",
+        "SESSION_MEMORY",
+        lambda m: {"op": "save", "content": m.group(0).strip()},
+    )
     add(
         r"^(?:forget|delete|remove)\s+(?:that\s+)?(?:memory|note|fact|preference)?\s*[:\-]?\s*(.+)$",
         "SESSION_MEMORY",
         lambda m: {"op": "forget", "content": m.group(1).strip()},
     )
     add(
-        r"^(?:what\s+do\s+you\s+(?:remember|know)\s+about\s+me"
+        r"^(?:what\s+do\s+you\s+(?:remember|know)(?:\s+about\s+me)?"
         r"|show\s+(?:my\s+)?(?:memories|saved\s+notes|what\s+you\s+know)"
-        r"|list\s+(?:my\s+)?memories"
-        r"|what\s+have\s+you\s+(?:saved|remembered))\s*[?]?\s*$",
+        r"|list\s+(?:my\s+|all\s+)?memories"
+        r"|what\s+(?:do\s+you\s+have\s+saved|have\s+you\s+(?:saved|remembered))"
+        r"|what\s+do\s+you\s+know\s+about\s+me"
+        r"|show\s+(?:all\s+|my\s+)?memories)\s*[?]?\s*$",
         "SESSION_MEMORY",
         lambda m: {"op": "list", "content": ""},
     )
