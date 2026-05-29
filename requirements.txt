@@ -26,6 +26,9 @@ pillow
 # Configuration
 pyyaml
 
+# Fuzzy intent matching
+sentence-transformers
+
 # Terminal UI
 colorama
 

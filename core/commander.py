@@ -20,6 +20,7 @@ from core.context_manager import ContextManager
 from core.behavior_tracker import BehaviorTracker, format_suggestion_prompt
 from core import location_memory
 from core.input_preprocessor import preprocess
+from core.intent_matcher import get_matcher
 import system_control.apps as apps
 import system_control.browser as browser
 import system_control.clipboard as clipboard_ctrl
@@ -75,6 +76,9 @@ class Commander:
         self._hud = hud
         self._patterns = _build_patterns()
         self.tracker = BehaviorTracker()
+        self._intent_matcher = get_matcher()
+        import threading as _t
+        _t.Thread(target=self._intent_matcher.warmup, daemon=True, name="intent-matcher-warmup").start()
         self._pending_suggestions: list[dict] = []  # awaiting yes/no confirmation
         self._pending_path_learn: Optional[tuple[str, str]] = None  # (folder name, action: "explorer"|"vscode")
         self._last_intents: list[dict] = []  # last dispatched intent sequence (for protocol saving)
@@ -332,6 +336,13 @@ class Commander:
             local_intent = _try_local_match(text, self._patterns)
             if local_intent is not None and local_intent.get("action") == "ANSWER":
                 local_intent = None  # let LLM fill the actual answer via two-pass get_intents()
+
+        # 1b. Fuzzy embedding match — fires when regex found nothing.
+        #     Handles typos, synonyms, missing apostrophes, alternate phrasing.
+        if local_intent is None and not has_conjunction:
+            fuzzy = self._intent_matcher.match(text)
+            if fuzzy is not None:
+                local_intent = _resolve_fuzzy_params(fuzzy, text, self._patterns)
 
         # 2. No local match — decide which Gemini path to take.
         if local_intent is None:
@@ -1901,8 +1912,8 @@ def _build_patterns() -> list[_PatternEntry]:
     # Must be before the generic ANSWER pattern to intercept these phrases first.
     add(
         r"(?:"
-        # "what's on my screen / page / display"
-        r"what(?:'s|\s+is)\s+(?:on\s+)?(?:my\s+)?(?:screen|page|display)|"
+        # "what's / whats / what is on my screen / page / display"
+        r"what(?:'?s|\s+is)\s+(?:on\s+)?(?:my\s+)?(?:screen|page|display)|"
         # "read my/the screen/page"
         r"read\s+(?:my\s+|the\s+)?(?:screen|page)|"
         # "look at my screen / see my screen"
@@ -1919,14 +1930,14 @@ def _build_patterns() -> list[_PatternEntry]:
         r"what\s+are\s+the\s+(?:results?|findings?)|"
         # "tell me the commands/steps/options/details/results/findings"
         r"tell\s+me\s+(?:all\s+)?(?:the\s+)?(?:commands?|steps?|options?|details?|results?|findings?)|"
-        # "describe what's on screen / the screen"
-        r"describe\s+(?:what(?:'s|\s+is)\s+(?:on\s+)?(?:the\s+)?(?:screen|page|display)|(?:my\s+)?(?:screen|page|display))|"
+        # "describe what's / whats on screen / the screen"
+        r"describe\s+(?:what(?:'?s|\s+is)\s+(?:on\s+)?(?:the\s+)?(?:screen|page|display)|(?:my\s+)?(?:screen|page|display))|"
         # "what can you see"
         r"what\s+can\s+you\s+see|"
-        # "show me what's on the screen"
-        r"show\s+me\s+what(?:'s|\s+is)\s+(?:on\s+)?(?:the\s+|my\s+)?(?:screen|page|display)|"
-        # "explain what's on the screen/page"
-        r"explain\s+(?:what(?:'s|\s+is)\s+(?:on\s+)?(?:the\s+)?(?:screen|page|display)|(?:my\s+)?(?:screen|page))"
+        # "show me what's / whats on the screen"
+        r"show\s+me\s+what(?:'?s|\s+is)\s+(?:on\s+)?(?:the\s+|my\s+)?(?:screen|page|display)|"
+        # "explain what's / whats on the screen/page"
+        r"explain\s+(?:what(?:'?s|\s+is)\s+(?:on\s+)?(?:the\s+)?(?:screen|page|display)|(?:my\s+)?(?:screen|page))"
         r")",
         "READ_SCREEN",
         lambda m: {"question": "What do you see on the screen?"},
@@ -2332,6 +2343,64 @@ def _try_local_match(text: str, patterns: list) -> Optional[dict]:
                 "response_text": "",
             }
     return None
+
+
+def _resolve_fuzzy_params(fuzzy: dict, text: str, patterns: list) -> dict:
+    """
+    Given a fuzzy match result, attempt to extract proper parameters.
+
+    Strategy:
+    - If params already fully resolved (no _raw key), return as-is.
+    - If action has a regex pattern for the same action, run it to extract params.
+    - Otherwise keep the raw text as the primary param value under the expected key.
+    """
+    action = fuzzy["action"]
+    params = fuzzy.get("parameters", {})
+
+    if "_raw" not in params:
+        # params are already clean ({}  or __text__ resolved)
+        clean = {k: v for k, v in fuzzy.items() if not k.startswith("_")}
+        clean["parameters"] = {k: v for k, v in params.items() if not k.startswith("_")}
+        return clean
+
+    # Try the regex patterns for this action to get proper param extraction
+    for compiled, pat_action, extractor in patterns:
+        if pat_action != action:
+            continue
+        m = compiled.search(text)
+        if m:
+            extracted = extractor(m)
+            logger.debug(f"Fuzzy→regex param extraction: {action} params={extracted}")
+            return {
+                "action": action,
+                "parameters": extracted,
+                "needs_response": False,
+                "response_text": "",
+                "_fuzzy": True,
+                "_confidence": fuzzy.get("_confidence", 0),
+            }
+
+    # No regex matched — fall back: use stripped text as the primary value
+    from core.intent_matcher import _strip_verb_prefix
+    stripped = _strip_verb_prefix(text)
+    _PARAM_KEY = {
+        "OPEN_APP": "app", "CLOSE_APP": "app", "OPEN_FOLDER": "path",
+        "FIND_FOLDER": "name", "CREATE_FOLDER": "path", "OPEN_FILE": "path",
+        "OPEN_IN_VSCODE": "path", "DELETE": "path", "MOVE_FILE": "path",
+        "SEARCH_GOOGLE": "query", "OPEN_YOUTUBE": "query", "RESEARCH": "topic",
+        "READ_NEWS": "topic", "EXECUTE_PROTOCOL": "name", "SAVE_PROTOCOL": "name",
+        "WORKSPACE_LOAD": "name", "WORKSPACE_SAVE": "name", "SET_MODE": "mode",
+        "OPEN_URL": "name", "SAVE_URL": "name",
+    }
+    key = _PARAM_KEY.get(action, "query")
+    return {
+        "action": action,
+        "parameters": {key: stripped},
+        "needs_response": False,
+        "response_text": "",
+        "_fuzzy": True,
+        "_confidence": fuzzy.get("_confidence", 0),
+    }
 
 
 def _is_conversational_followup(text: str, context: "ContextManager") -> bool:

@@ -13,7 +13,8 @@ A Windows voice-activated desktop automation assistant. The user speaks a comman
 | Speech-to-Text | OpenAI Whisper (large-v3, GPU) |
 | Wake word | Double-clap detection (RMS) or Vosk keyword |
 | TTS | pyttsx3 (offline, Windows voices) |
-| LLM | Google Gemini 2.5 Flash (intent routing + answers) |
+| LLM — cloud | Google Gemini 2.5 Flash (intent routing + answers + vision) |
+| LLM — local | Ollama + llama3.2:3b (Q4_K_M, CPU inference) |
 | HUD | PyQt6 floating pill overlay |
 | OS | Windows 11, Python 3.10+ |
 
@@ -24,12 +25,13 @@ A Windows voice-activated desktop automation assistant. The user speaks a comman
 c:\projects\NOVA\
 ├── main.py                          # Entry point, full pipeline orchestration
 ├── config/
-│   ├── config.yaml                  # All settings (tts rate, model, wake word, etc.)
+│   ├── config.yaml                  # All settings (tts rate, model, wake word, backend, etc.)
 │   ├── settings.py                  # Typed config loaders
-│   └── api_keys.py                  # Gemini API key (env var)
+│   ├── api_keys.py                  # Gemini API key (env var / secrets.yaml)
+│   └── secrets.yaml.example         # Template for secrets.yaml (gitignored)
 ├── core/
-│   ├── commander.py                 # ★ Central router — regex → Gemini → dispatch
-│   ├── llm_manager.py               # Gemini API: get_intents() + generate_response()
+│   ├── commander.py                 # ★ Central router — regex → LLM → dispatch
+│   ├── llm_manager.py               # Dual-backend: Gemini + Ollama, routing logic
 │   ├── context_manager.py           # Conversation history (last N turns)
 │   ├── input_preprocessor.py        # Strip politeness, resolve pronouns ("open it")
 │   ├── memory_manager.py            # Unified store: protocols, locations, apps, profile
@@ -54,10 +56,11 @@ c:\projects\NOVA\
 │   ├── web_reader.py                # Fetch + summarise webpage content
 │   └── news_sources.py              # Headline scraping
 └── data/
-    ├── learned_locations.json
-    ├── learned_apps.json
-    ├── quick_urls.json
-    ├── protocols.json
+    ├── learned_locations.json       # 28 entries — projects, nova, internship, rex, games, etc.
+    ├── learned_apps.json            # ravenfield, vlc, steam, discord, opera
+    ├── quick_urls.json              # github, perplexity, claude, gmail, localhost, etc.
+    ├── protocols.json               # rest, work, morning, focus, dev, research mode, shutdown routine
+    ├── workspaces.json              # dev, internship, gaming, research, chill
     ├── hud_prefs.json               # muted, monitor_on, dnd, forced_mode
     └── logs/nova.log
 ```
@@ -75,11 +78,40 @@ voice input
       │     └─ if ANSWER action → fall through to LLM
       ├─ forced_mode check (HUD)       # convo/search/research override
       ├─ _is_conversational_followup() # skip intent parse for follow-up questions
-      └─ llm.get_intents()             # Gemini → list of {action, parameters, response_text}
+      └─ llm.get_intents()             # dual-backend → list of {action, parameters, response_text}
   → _dispatch() per intent
   → CommandResult(success, message, needs_speech, speech_text)
   → TTS speaks if hud.tts_enabled and needs_speech
 ```
+
+---
+
+## Dual-Backend LLM (llm_manager.py)
+
+Three routing modes set via `config.yaml llm.backend` or HUD Settings → AI Backend:
+
+| Mode | Behaviour |
+|---|---|
+| `auto` | OS/file/app intents → Ollama; ANSWER/RESEARCH/PLAN/READ_SCREEN → Gemini |
+| `local` | Always Ollama; falls back to Gemini if Ollama is unreachable |
+| `gemini` | Always Gemini (original behaviour) |
+
+**Key classes:**
+- `OllamaBackend` — pure stdlib REST client (`urllib`), no extra deps, hits `localhost:11434`
+- `LLMManager` — owns both backends, `_use_local(action_hint)` decides per-call
+- `_ollama_ok()` — lazy availability probe, cached after first check
+- `set_backend(str)` — hot-swap at runtime from HUD signal
+- `_warmup_ollama()` — background thread on startup, sends silent "hi" to load model into RAM
+
+**Action routing sets:**
+- `_LOCAL_ONLY_ACTIONS` — all OS/file/app/protocol/memory/workspace actions
+- `_GEMINI_PREFERRED_ACTIONS` — ANSWER, RESEARCH, READ_SCREEN, READ_NEWS, PLAN
+
+**Current limitation:** `get_intents()` calls `_use_local(action_hint=None)` — no hint before parse, so Ollama gets all ambiguous commands in `auto` mode. Pre-classification (sub-agent) is the roadmap fix.
+
+**Ollama timeout:** 25s minimum (regardless of `config.yaml timeout`) to handle cold CPU load.
+
+**Model:** `llama3.2:3b` Q4_K_M, 2GB, 100% CPU (RX 6500M not supported by Ollama ROCm on Windows yet). Warm inference ~2-5s. Gemini inference ~400-600ms.
 
 ---
 
@@ -100,39 +132,49 @@ voice input
 ---
 
 ## HUD (nova_hud.py) — Current State
-**Pill states:**
-- IDLE: 340×36px, bottom-right corner, shows status dot + text
-- ACTIVE: 660×140px (chat) or 660×320px (settings), expands on hover
+
+**Geometry constants:**
+- `PILL_W/H` = 340×36px (idle)
+- `ACTIVE_W` = 660px
+- `CHAT_MIN_H` = 160px, `CHAT_MAX_H` = 340px (dynamic — grows with response)
+- `SETTINGS_H` = 460px
 
 **Structure:**
 ```
 NOVAHud (QWidget)
 ├── _pill_row          # dot, status text, mute/monitor/dnd icons, close btn
-└── _expansion (hidden when idle)
+└── _expansion (hidden when idle, fixed height = current_h - PILL_H)
     ├── separator line
     ├── _tab_strip     # [chat] [settings] tabs
     └── _tab_stack (QStackedWidget)
         ├── [0] _chat_panel
-        │     ├── _msg_old  TypewriterLabel  (dim, previous response)
-        │     ├── _msg_new  ScrollableMessage (bright, current response, scrollable)
+        │     ├── _msg_old  QLabel (single elided dim line, previous response)
+        │     ├── _msg_new  ScrollableMessage (scrollable, grows dynamically)
         │     └── HUDInput  ("> type a command...")
         └── [1] _settings_panel (SettingsPanel)
-              ├── Controls tab: mode toggle, TTS rate, LLM model, wake word, title
+              ├── Controls tab: MODE / TTS SPEED / AI BACKEND / GEMINI MODEL / WAKE WORD / ADDRESS ME AS
               └── Data tab: learned locations/apps/protocols/URLs with delete buttons
 ```
 
+**Dynamic chat sizing:**
+- `ScrollableMessage.content_height_changed(int)` fires on every typewriter tick
+- `NOVAHud._on_content_height()` recalculates window height, clamps to `[CHAT_MIN_H, CHAT_MAX_H]`
+- `_last_content_h` stored so window restores correct size on re-expand after collapse
+- Window resets to `CHAT_MIN_H` on every new command (`_on_user_spoke`)
+
 **Key behaviours:**
-- Hover → expand, mouse leave → 5s timer → collapse
+- Hover → expand (guarded by 1500ms `_initializing` flag on startup)
+- `_expand()` also checks `_initializing` directly — belt-and-suspenders
+- Mouse leave → 5s timer → collapse
 - NOVA typing → hold open, collapse 5s after done
-- Settings tab → 320px height; chat tab → 140px (fixed, no dynamic resize)
-- Startup: 800ms suppress on enterEvent to prevent auto-expand on launch
+- Settings tab → 460px height; never auto-collapses while settings open
 - `hud_prefs.json` persists: muted, monitor_on, dnd, forced_mode
 - `update_config(key_path, value)` — thread-safe yaml write with Lock
 
 **Bus signals (HUDBus):**
 `status_changed`, `nova_spoke`, `user_spoke`, `typing_update`, `expand_toggle`,
 `hide_hud`, `command_entered`, `tts_toggled`, `monitor_toggled`, `dnd_toggled`,
-`show_suggestion`, `mode_forced`
+`show_suggestion`, `mode_forced`, `backend_changed`
 
 ---
 
@@ -152,9 +194,10 @@ NOVAHud (QWidget)
 | `learned_locations.json` | folder name | absolute path |
 | `learned_apps.json` | app name | exe path |
 | `quick_urls.json` | name | `{url, tags}` |
-| `protocols.json` | protocol name | list of step strings |
+| `protocols.json` | protocol name | list of intent dicts |
+| `workspaces.json` | workspace name | `{apps, folders, urls, vscode}` |
 | `hud_prefs.json` | various | muted, monitor_on, dnd, forced_mode |
-| `config.yaml` | nested keys | tts.rate, llm.model, wake_word.mode, user_profile.title, etc. |
+| `config.yaml` | nested keys | tts.rate, llm.model, llm.backend, llm.ollama_model, wake_word.mode, user_profile.title, etc. |
 
 ---
 
@@ -187,20 +230,48 @@ Multi-turn state machine — checked at top of `process()` in this order:
 
 ---
 
-## Bugs Fixed (this session)
-- "search it" → searched literal "it" (fixed `_SUBJECT_IT_PATTERN` in preprocessor)
-- `NameError: stripped` in `_do_open_in_vscode`
-- Research confirmation loop (removed `_pending_research`, fires directly)
-- HUD opened too large on startup (800ms `_initializing` guard)
-- HUD expanded when typing (removed `size_changed` → `_fit_to_content` connection)
-- HUD stays 140px for chat, 320px for settings (no dynamic resize)
-- `_pending_memory_edit` collision (warns before overwriting)
-- Silent URL overwrite (added `_pending_overwrite_url` confirm flow)
-- Duplicate protocol steps (`add_protocol_step` dedup check)
+## Protocol Word Order Fix
+Both `"run protocol X"` and `"run X protocol"` match the regex — either word order works.
 
 ---
 
-## Next Planned: Edge AI Integration
-User wants to test running a local on-device model (Edge AI) as an alternative to Gemini API calls. Integration point would be `llm_manager.py` — swap or supplement `get_intents()` / `generate_response()` with a local model inference call.
+## Config Keys Added (this session)
+| Key | Default | Purpose |
+|---|---|---|
+| `llm.backend` | `auto` | `auto` / `local` / `gemini` |
+| `llm.ollama_model` | `llama3.2:3b` | Ollama model name |
 
-Candidates to evaluate: Phi-3 Mini, Gemma 2B, Mistral 7B (via llama.cpp / ollama).
+---
+
+## GitHub
+Repository: https://github.com/Resh19S/Neural-Orchestrator-for-Virtual-Assistance-NOVA-
+Branch: master — initial commit pushed (v13.0, 59 files)
+
+---
+
+## Bugs Fixed (recent sessions)
+- "search it" → searched literal "it" (fixed `_SUBJECT_IT_PATTERN` in preprocessor)
+- `NameError: stripped` in `_do_open_in_vscode`
+- Research confirmation loop (removed `_pending_research`, fires directly)
+- HUD opened too large on startup (1500ms `_initializing` guard + `_expand()` check)
+- HUD dynamic sizing: `ScrollableMessage` emits `content_height_changed`, window grows/shrinks live
+- `_msg_old` overlapping `_msg_new` (converted to plain `QLabel` with elide, fixed height 18px)
+- After collapse+reopen, chat restored to wrong height (`_last_content_h` persists across collapse)
+- `_pending_memory_edit` collision (warns before overwriting)
+- Silent URL overwrite (added `_pending_overwrite_url` confirm flow)
+- Duplicate protocol steps (`add_protocol_step` dedup check)
+- "run work protocol" took 3-5s (regex only matched `run protocol X`, not `run X protocol`)
+- Ollama timeout too short for cold CPU load (bumped to `max(config.timeout, 25.0)`)
+- Settings panel squished (SETTINGS_H bumped to 460px)
+- Ravenfield exe path wrong in config.yaml (corrected to `C:/games/Ravenfield/ravenfield.exe`)
+
+---
+
+## Next: Planned Features
+- **Keyword pre-classifier** — lightweight heuristic to decide Ollama vs Gemini before sending full prompt (fixes `auto` mode routing blind spot)
+- **RAG cross-session memory** — ChromaDB/FAISS vector store, embedded past commands/corrections
+- **LoRA fine-tuning pipeline** — nightly correction-based fine-tune on llama3.2:3b
+- **Sub-agent specialists** — TinyBERT intent classifier (<10ms), local vision model
+- **Parallel task execution** — multi-thread dispatch, HUD tracks all threads
+- **Gmail + Google Calendar** — voice-driven email/calendar
+- **GPU inference** — waiting on Ollama Vulkan backend for RDNA2 (RX 6500M)
