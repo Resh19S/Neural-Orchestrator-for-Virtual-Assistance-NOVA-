@@ -517,12 +517,17 @@ def _nova_worker(args, hud) -> None:
 
     # Start proactive activity monitor (off by default — HUD eye-toggle enables it)
     from core.activity_monitor import ActivityMonitor
-    from hud import nova_hud as _hud_mod
+    from hud import nova_hud as _hud_mod, nova_hud as _hud_prefs_mod
     activity_monitor = ActivityMonitor(llm)
-    # Read initial state from the actual NOVAHud instance, not the bridge
-    _hud_inst = getattr(getattr(hud, "_creator", None), "hud_instance", None)
-    activity_monitor.enabled = getattr(_hud_inst, "monitor_on", False)
-    activity_monitor.dnd     = getattr(_hud_inst, "dnd_on", False)
+    # Read initial state directly from hud_prefs.json — authoritative source.
+    # Avoids race condition where NOVAHud instance may not be fully init'd yet.
+    try:
+        _prefs = _hud_prefs_mod._load_hud_prefs()
+        activity_monitor.enabled = _prefs.get("monitor_on", False)
+        activity_monitor.dnd     = _prefs.get("dnd", False)
+    except Exception:
+        activity_monitor.enabled = False
+        activity_monitor.dnd     = False
 
     def _on_monitor_toggled(on: bool) -> None:
         activity_monitor.enabled = on
