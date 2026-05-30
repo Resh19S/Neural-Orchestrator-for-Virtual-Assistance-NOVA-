@@ -292,12 +292,21 @@ class ActivityMonitor:
         if not topic or _slugify(topic) in _SKIP_TOPICS:
             return
 
-        slug = _slugify(topic)
+        # Normalise topic slug — strip truncation artifacts (…, -, trailing noise)
+        # so "Review context documenta…" always maps to the same cooldown key
+        clean_topic = re.sub(r'[…\-]+$', '', topic).strip()
+        # Use first 40 chars as the cooldown key so minor title variations hit same slot
+        slug = _slugify(clean_topic)[:40]
+
         now = time.time()
         if now - self._cooldowns.get(slug, 0) < _TOPIC_COOLDOWN_S:
             return
 
         logger.debug(f"Tier 1: category='{category}' topic='{topic}' title='{title[:60]}'")
+
+        # Set Tier 1 cooldown immediately — prevents repeated Tier 2 calls if
+        # vision takes a long time or the same window is still active next tick
+        self._cooldowns[slug] = now
 
         # Tier 2 — vision confirm if under daily cap
         confirmed = self._confirm_with_vision(topic, category)
@@ -306,11 +315,8 @@ class ActivityMonitor:
 
         confirmed_topic, confirmed_category = confirmed
 
-        # Re-check cooldown with confirmed topic
-        confirmed_slug = _slugify(confirmed_topic)
-        if now - self._cooldowns.get(confirmed_slug, 0) < _TOPIC_COOLDOWN_S:
-            return
-
+        # Also apply cooldown to the confirmed topic slug
+        confirmed_slug = _slugify(confirmed_topic)[:40]
         self._cooldowns[confirmed_slug] = now
 
         # Always update context graph regardless of DND
