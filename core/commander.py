@@ -2133,9 +2133,15 @@ def _build_patterns() -> list[_PatternEntry]:
         lambda m: {"url": m.group(1).strip(), "query": m.group(2).strip()},
     )
 
-    # Open saved URL by name — "open my dev server", "go to my portfolio"
+    # Open saved URL by name — "open my dev server", "go to my github profile"
+    # Strip trailing noise words (profile, page, site, url, link) that aren't part of the saved name
     add(
-        r"(?:open|go\s+to|launch)\s+my\s+(.+?)(?:\s+url|\s+site|\s+link)?\s*$",
+        r"(?:open|go\s+to|launch)\s+(my\s+.+?)(?:\s+(?:url|site|link|page|profile|account|dashboard))?\s*$",
+        "OPEN_URL_SHORTCUT",
+        lambda m: {"name": m.group(1).strip()},
+    )
+    add(
+        r"(?:open|go\s+to|launch)\s+(.+?)(?:\s+(?:url|site|link|page|profile|account|dashboard))?\s*$",
         "OPEN_URL_SHORTCUT",
         lambda m: {"name": m.group(1).strip()},
     )
@@ -2490,7 +2496,7 @@ def _resolve_fuzzy_params(fuzzy: dict, text: str, patterns: list) -> dict:
         "SEARCH_GOOGLE": "query", "OPEN_YOUTUBE": "query", "RESEARCH": "topic",
         "READ_NEWS": "topic", "EXECUTE_PROTOCOL": "name", "SAVE_PROTOCOL": "name",
         "WORKSPACE_LOAD": "name", "WORKSPACE_SAVE": "name", "SET_MODE": "mode",
-        "OPEN_URL": "name", "SAVE_URL": "name",
+        "OPEN_URL": "name", "OPEN_URL_SHORTCUT": "name", "SAVE_URL": "name",
     }
     key = _PARAM_KEY.get(action, "query")
     return {

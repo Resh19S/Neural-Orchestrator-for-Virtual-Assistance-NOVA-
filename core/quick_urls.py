@@ -98,15 +98,35 @@ def list_urls(tag: str = "") -> str:
 
 def fuzzy_lookup(name: str) -> Optional[tuple[str, str]]:
     """
-    Try exact match, then substring match.
+    Try exact match, then token-overlap match ranked by specificity.
     Returns (matched_name, url) or None.
+
+    Scoring: prefer keys that share more tokens with the query AND are
+    longer (more specific). "my github" beats "github" for query "my github profile"
+    because it shares both tokens vs only one.
     """
     data = _load()
     key = _norm(name)
+
+    # 1. Exact match
     if key in data:
         return key, data[key]["url"]
-    # Substring fallback
-    for k, v in data.items():
-        if key in k or k in key:
-            return k, v["url"]
+
+    # 2. Token-overlap match — score by shared tokens then key length (specificity)
+    query_tokens = set(key.split())
+    best_key = None
+    best_score = (0, 0)  # (shared_token_count, key_length)
+
+    for k in data:
+        k_tokens = set(k.split())
+        shared = len(query_tokens & k_tokens)
+        if shared == 0:
+            continue
+        score = (shared, len(k))
+        if score > best_score:
+            best_score = score
+            best_key = k
+
+    if best_key:
+        return best_key, data[best_key]["url"]
     return None
