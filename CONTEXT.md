@@ -312,6 +312,32 @@ Handles:
 
 ---
 
+## Activity Monitor — Current State (`core/activity_monitor.py`)
+
+Multi-category proactive detection. Watches window title every 15s.
+
+**Categories + responses:**
+| Category | Trigger | Suggestion |
+|---|---|---|
+| `study` | Wikipedia, tutorial, docs, educational YouTube | "Studying X? Want me to research in the background?" |
+| `gaming` | Steam, game sites, gameplay YouTube | "Noticed you're looking at X. Want me to open the games folder?" |
+| `news` | BBC, TechCrunch, Reuters, Hacker News | "Following X? Want me to pull a live briefing?" |
+| `coding` | VS Code, GitHub, Stack Overflow | "Working on X? Want me to open it in VS Code?" |
+| `entertainment` | Netflix, social media | Silent — context graph updated only |
+
+**Two-tier detection:**
+- Tier 1: keyword regex on window title (free, <1ms) — if miss, reads browser URL via Windows UIAutomation
+- Tier 2: Gemini vision call — only fires when Tier 1 passes, max 20 calls/day
+- Cooldown: 30 min per topic slug (normalised, first 40 chars to handle truncated titles)
+- Cooldown set at Tier 1 pass (before Tier 2) — prevents repeated vision calls on same window
+
+**Known bugs fixed:**
+- `monitor_on`/`dnd` now read from `hud_prefs.json` directly at startup (not HUD instance — race condition)
+- Tier 1 slug normalisation strips `…` and `-` suffixes so truncated VS Code titles don't bypass cooldown
+- Both raw slug and confirmed_slug written to cooldowns after Tier 2 fires
+
+---
+
 ## Bugs Fixed (all sessions)
 - "search it" → searched literal "it" (fixed `_SUBJECT_IT_PATTERN` in preprocessor)
 - `NameError: stripped` in `_do_open_in_vscode`
@@ -333,6 +359,12 @@ Handles:
 - `"from now on always..."` → PERSONALITY_CHANGE instead of SESSION_MEMORY (added explicit save pattern before PC)
 - `"show all memories"` → MINIMIZE_ALL collision (tightened MINIMIZE_ALL to require "windows" after "show all")
 - `sentence_transformers` missing in NOVA venv (was only in system Python, now installed in venv)
+- Activity monitor `enabled` always `False` at startup (read from HUDBridge not NOVAHud — now reads hud_prefs.json)
+- Activity monitor DND ignored at startup (same race condition — fixed same way)
+- Tier 2 vision called repeatedly on same window (cooldown set after Tier 2 instead of before — fixed)
+- VS Code truncated title bypassed cooldown (`…` suffix made slug different every tick — now normalised)
+- BBC Sport articles not detected (article title had no keywords — URL domain fallback via UIAutomation added)
+- DND ON yet suggestion fired (hud_prefs.json `dnd:true` not reaching activity_monitor at init — fixed)
 
 ---
 
@@ -340,15 +372,24 @@ Handles:
 | Icon | Name | What it does |
 |---|---|---|
 | Speaker | Mute | TTS on/off — NOVA still processes and shows responses, just doesn't speak |
-| Eye | Activity monitor | Watches active window title every 15s, suggests research when studying |
-| Moon | Do Not Disturb | Silences proactive suggestions without stopping the monitor loop |
+| Eye | Activity monitor | Watches active window title every 15s — fires category-aware suggestions |
+| Moon | Do Not Disturb | Silences suggestions without stopping monitor; context graph still updated |
+
+---
+
+## Docs
+| File | Purpose |
+|---|---|
+| `docs/feature_list.md` | Full feature reference — every command, trigger, and output |
+| `docs/plans.md` | Full roadmap — Phases A–I with complexity ratings |
+| `docs/NOVA.md` | Developer capability reference + test commands |
+| `README.md` | GitHub showcase — autonomous intelligence framing |
 
 ---
 
 ## Next: Planned / In Progress
+- **Sequence pattern learning (Phase B)** — NOVA learns co-occurrence habits, suggests proactively
 - **Terminal execution (Phase A)** — run commands in Windows Terminal, read output back
 - **Context graph hardening** — multi-clause noise (multiple side-effects in one preamble)
-- **Proactive intelligence** — NOVA notices patterns, suggests without being asked
-- **Claude API code generation** — route "write/scaffold/build" to claude-haiku
 - **Gmail + Google Calendar** — voice-driven email/calendar (Phase E)
 - **GPU inference** — waiting on Ollama Vulkan backend for RDNA2 (RX 6500M)
