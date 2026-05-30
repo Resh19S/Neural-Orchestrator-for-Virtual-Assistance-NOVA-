@@ -1,20 +1,29 @@
 """
 Activity Monitor
 Background thread that watches the active window title every 15 seconds.
-When it detects a study/research session, it fires a HUD suggestion.
+Detects what the user is doing and fires contextually appropriate suggestions.
 
-Two-tier detection:
-  Tier 1 (free): window title keyword heuristic — runs every 15s, no API calls
-  Tier 2 (one Gemini Vision call): triggered only when Tier 1 flags something
+Detection pipeline:
+  Tier 1 (free):   window title keyword heuristic — runs every 15s, no API
+  Tier 2 (vision): one Gemini vision call to confirm category + topic
+                   only fires when Tier 1 passes, max 20 calls/day
 
-Disabled by default — HUD monitor toggle must be ON for it to fire.
-DND toggle suppresses suggestions without stopping the monitor loop.
+Activity categories and their suggestion behaviour:
+  study/research  → "Studying X? Want me to research in the background?"
+  gaming          → "Noticed you're checking out X. Want me to open the games folder?"
+  news/current    → "Following X? Want me to pull a live briefing?"
+  coding/dev      → "Working on X? Want me to open it in VS Code?"
+  entertainment   → silent (watching a show/movie — don't interrupt)
+
+Disabled by default — HUD eye-toggle must be ON.
+DND toggle suppresses suggestions without stopping the loop.
 """
 
 import logging
 import re
 import threading
 import time
+from datetime import datetime
 from typing import Optional, TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -22,24 +31,61 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# Tier 1 heuristic: window title patterns that suggest active reading/study
-_STUDY_TITLE_RE = re.compile(
-    r"\b(?:"
-    r"wikipedia|tutorial|course|lecture|lesson|documentation|docs|"
-    r"guide|how\s+to|explained?|understanding|introduction\s+to|"
-    r"learn|study|research|overview|deep\s+dive|primer|"
-    r"arxiv|paper|journal|medium\.com|substack|"
-    r"stackoverflow|github|devdocs|mdn|"
-    r"youtube.*(?:tutorial|explained?|course|lecture|how\s+to|learn|guide)"
-    r")\b",
-    re.IGNORECASE,
-)
+# ── Tier 1 patterns per category ─────────────────────────────────────────────
 
-# Topics too generic to surface a suggestion for
-_SKIP_TOPICS = {"youtube", "google", "chrome", "browser", "new tab", ""}
+_CATEGORY_PATTERNS: dict[str, re.Pattern] = {
+    "study": re.compile(
+        r"\b(?:wikipedia|tutorial|course|lecture|lesson|documentation|docs|"
+        r"guide|how\s+to|explained?|understanding|introduction\s+to|"
+        r"learn|study|research|overview|deep\s+dive|primer|"
+        r"arxiv|paper|journal|medium\.com|substack|"
+        r"stackoverflow|devdocs|mdn|"
+        r"youtube.*(?:tutorial|explained?|course|lecture|how\s+to|learn|guide))\b",
+        re.IGNORECASE,
+    ),
+    "gaming": re.compile(
+        r"\b(?:steam|ravenfield|minecraft|valorant|csgo|cs2|fortnite|"
+        r"gta|cyberpunk|elden\s+ring|roblox|league\s+of\s+legends|lol|"
+        r"twitch|ign\.com|gamespot|pcgamer|kotaku|"
+        r"youtube.*(?:gameplay|gaming|playthrough|lets\s+play|game\s+review|"
+        r"game\s+trailer|esports))\b",
+        re.IGNORECASE,
+    ),
+    "news": re.compile(
+        r"\b(?:bbc|cnn|reuters|bloomberg|techcrunch|theverge|wired|"
+        r"hacker\s+news|ycombinator|reddit.*(?:news|world|tech|science)|"
+        r"youtube.*(?:news|breaking|update|report|explained))\b",
+        re.IGNORECASE,
+    ),
+    "coding": re.compile(
+        r"\b(?:visual\s+studio\s+code|vscode|vs\s+code|"
+        r"github\.com|gitlab|bitbucket|"
+        r"stackoverflow\.com|"
+        r"youtube.*(?:coding|programming|developer|python|javascript|react|"
+        r"node|django|fastapi|rust|golang|typescript))\b",
+        re.IGNORECASE,
+    ),
+}
 
-# Cooldown per topic slug (seconds) — won't re-fire for same topic within this window
+# Topics/titles too generic to surface a suggestion for
+_SKIP_TOPICS = {"youtube", "google", "chrome", "browser", "new tab", "twitch", ""}
+
+# Cooldown per topic slug (seconds) — won't re-fire for same topic in this window
 _TOPIC_COOLDOWN_S = 1800  # 30 minutes
+
+# Daily cap on Tier 2 (vision) calls — resets at midnight
+_DAILY_VISION_CAP = 20
+
+# Suggestion templates per category
+_SUGGESTION_TEMPLATES: dict[str, str] = {
+    "study":       "Studying {topic}, Sir? Want me to research it in the background?",
+    "gaming":      "Noticed you're looking at {topic}, Sir. Want me to open the games folder or fire something up?",
+    "news":        "Following {topic}, Sir? Want me to pull a live news briefing?",
+    "coding":      "Working on {topic}, Sir? Want me to open it in VS Code?",
+}
+
+# Categories that should stay silent — don't interrupt
+_SILENT_CATEGORIES = {"entertainment"}
 
 
 def _get_active_window_title() -> str:
@@ -59,25 +105,36 @@ def _slugify(text: str) -> str:
     return re.sub(r"\W+", "_", text.lower()).strip("_")[:60]
 
 
+def _tier1_classify(title: str) -> Optional[str]:
+    """
+    Run Tier 1 keyword matching against all category patterns.
+    Returns the matched category name or None.
+    """
+    for category, pattern in _CATEGORY_PATTERNS.items():
+        if pattern.search(title):
+            return category
+    return None
+
+
 class ActivityMonitor:
     """
     Lightweight background watcher. Runs on its own daemon thread.
     Call start() once after HUD is up.
-
-    Attributes:
-        enabled:  Whether the monitor loop is active (HUD eye-toggle).
-        dnd:      Suppress suggestions without stopping the loop (HUD DND toggle).
     """
 
     def __init__(self, llm: "LLMManager", poll_interval: float = 15.0):
         self._llm = llm
         self._poll_interval = poll_interval
-        self._enabled = False          # off by default — user must turn on
+        self._enabled = False
         self._dnd = False
-        self._cooldowns: dict[str, float] = {}   # slug → last_fired_time
+        self._cooldowns: dict[str, float] = {}
         self._thread: Optional[threading.Thread] = None
         self._stop_event = threading.Event()
-        self._suggestion_callback = None   # set by wire_callback()
+        self._suggestion_callback = None
+
+        # Daily vision cap tracking
+        self._vision_calls_today = 0
+        self._vision_cap_date = datetime.now().date()
 
     # ── Public API ────────────────────────────────────────────────────────────
 
@@ -100,14 +157,10 @@ class ActivityMonitor:
         logger.info(f"ActivityMonitor DND {'on' if value else 'off'}")
 
     def wire_callback(self, callback) -> None:
-        """
-        Register the function to call when a suggestion is ready.
-        callback(topic: str, message: str) will be called from the monitor thread.
-        """
+        """Register suggestion callback: callback(topic, message) called from monitor thread."""
         self._suggestion_callback = callback
 
     def start(self) -> None:
-        """Start the background monitoring thread."""
         if self._thread and self._thread.is_alive():
             return
         self._stop_event.clear()
@@ -133,103 +186,139 @@ class ActivityMonitor:
 
     def _tick(self) -> None:
         title = _get_active_window_title()
-        if not title or not _STUDY_TITLE_RE.search(title):
+        if not title:
             return
 
-        # Tier 1 passed — extract a rough topic from the title
-        topic = self._extract_topic_from_title(title)
+        # Tier 1 — classify by window title keywords
+        category = _tier1_classify(title)
+        if not category:
+            return
+
+        # Silent categories — detect and save to context graph but don't interrupt
+        if category in _SILENT_CATEGORIES:
+            self._update_context_graph(self._extract_topic(title), category)
+            return
+
+        topic = self._extract_topic(title)
         if not topic or _slugify(topic) in _SKIP_TOPICS:
             return
 
         slug = _slugify(topic)
         now = time.time()
         if now - self._cooldowns.get(slug, 0) < _TOPIC_COOLDOWN_S:
-            return   # still in cooldown for this topic
-
-        logger.debug(f"Tier 1 flagged: '{title}' → topic='{topic}'")
-
-        # Tier 2 — one Gemini Vision call to confirm and refine topic
-        confirmed_topic = self._confirm_with_vision(topic)
-        if not confirmed_topic:
             return
 
-        # Cooldown check again with confirmed topic (may differ slightly)
+        logger.debug(f"Tier 1: category='{category}' topic='{topic}' title='{title[:60]}'")
+
+        # Tier 2 — vision confirm if under daily cap
+        confirmed = self._confirm_with_vision(topic, category)
+        if not confirmed:
+            return
+
+        confirmed_topic, confirmed_category = confirmed
+
+        # Re-check cooldown with confirmed topic
         confirmed_slug = _slugify(confirmed_topic)
         if now - self._cooldowns.get(confirmed_slug, 0) < _TOPIC_COOLDOWN_S:
             return
 
         self._cooldowns[confirmed_slug] = now
 
-        # Update context graph with what the user is reading/studying
-        try:
-            from core import context_graph as _cg
-            _cg.update_focus(confirmed_topic)
-        except Exception:
-            pass
+        # Always update context graph regardless of DND
+        self._update_context_graph(confirmed_topic, confirmed_category)
 
         if self._dnd:
             logger.debug(f"DND active — suppressing suggestion for '{confirmed_topic}'")
             return
 
-        msg = (
-            f"Studying {confirmed_topic}, Sir? "
-            f"Want me to research it and draft a report in the background?"
+        if confirmed_category in _SILENT_CATEGORIES:
+            return
+
+        template = _SUGGESTION_TEMPLATES.get(
+            confirmed_category,
+            "Noticed you're looking at {topic}, Sir. Want me to help?"
         )
-        logger.info(f"ActivityMonitor suggestion: {confirmed_topic}")
+        message = template.format(topic=confirmed_topic)
+        logger.info(f"ActivityMonitor suggestion: [{confirmed_category}] {confirmed_topic}")
 
         if self._suggestion_callback:
-            self._suggestion_callback(confirmed_topic, msg)
+            self._suggestion_callback(confirmed_topic, message)
 
-    def _extract_topic_from_title(self, title: str) -> str:
+    def _extract_topic(self, title: str) -> str:
         """
-        Strip browser/app chrome from the window title to get the subject.
-        e.g. "Quantum Computing - Wikipedia" → "Quantum Computing"
-             "How Transformers Work - YouTube" → "How Transformers Work"
+        Strip browser/app chrome from window title to get the subject.
+        e.g. "Ducati V4 specs - YouTube"  → "Ducati V4 specs"
+             "How Rust works - Wikipedia"  → "How Rust works"
         """
         # Remove trailing app/site names after separators
-        topic = re.split(r"\s*[-–|•·]\s*(?:Wikipedia|YouTube|Google|Chrome|Firefox|Edge|Brave|Safari)", title)[0]
-        # Remove leading "Watch " from YouTube titles
+        topic = re.split(
+            r"\s*[-–|•·]\s*(?:Wikipedia|YouTube|Google|Chrome|Firefox|Edge|"
+            r"Brave|Safari|Steam|Twitch|Reddit|Twitter|Instagram)\b",
+            title,
+        )[0]
         topic = re.sub(r"^Watch\s+", "", topic, flags=re.IGNORECASE)
-        # Collapse and trim
         topic = re.sub(r"\s+", " ", topic).strip()
-        # Drop if too short or looks like a URL
         if len(topic) < 4 or "://" in topic or topic.lower() in _SKIP_TOPICS:
             return ""
         return topic[:80]
 
-    def _confirm_with_vision(self, hint_topic: str) -> Optional[str]:
+    def _vision_cap_ok(self) -> bool:
+        """Reset counter if date changed, then check cap."""
+        today = datetime.now().date()
+        if today != self._vision_cap_date:
+            self._vision_calls_today = 0
+            self._vision_cap_date = today
+        if self._vision_calls_today >= _DAILY_VISION_CAP:
+            logger.warning(f"ActivityMonitor: daily vision cap ({_DAILY_VISION_CAP}) reached")
+            return False
+        return True
+
+    def _confirm_with_vision(
+        self, hint_topic: str, hint_category: str
+    ) -> Optional[tuple[str, str]]:
         """
-        One Gemini Vision call: capture screen, ask if this is a study/research session.
-        Returns the confirmed topic string, or None if not a study session.
+        Tier 2 — one Gemini vision call.
+        Returns (confirmed_topic, confirmed_category) or None if not interesting.
+        Falls back to hint values if vision fails (Tier 1 was confident enough).
         """
+        if not self._vision_cap_ok():
+            # Cap hit — trust Tier 1 directly
+            return (hint_topic, hint_category)
+
         try:
             from system_control.screen_reader import capture_screen_as_bytes
             from google.genai import types as genai_types
 
             img_bytes = capture_screen_as_bytes()
             if not img_bytes:
-                return None
+                return (hint_topic, hint_category)
+
+            self._vision_calls_today += 1
 
             system_block = (self._llm._system_context + "\n\n") if self._llm._system_context else ""
             prompt = (
                 f"{system_block}"
-                f"Look at this screenshot. The active window title hints at the topic: \"{hint_topic}\".\n\n"
-                f"Answer ONLY with a JSON object in this exact format:\n"
-                f'  {{"is_study": true/false, "topic": "concise topic name or empty string"}}\n\n'
-                f"is_study = true if the screen shows the user actively reading, watching, or studying "
-                f"something substantive (article, tutorial, video, documentation, research paper).\n"
-                f"is_study = false if it is: a movie/show for entertainment, social media scrolling, "
-                f"gaming, email/chat, a file manager, or anything not clearly educational/research.\n"
-                f"topic = the specific subject being studied, in 2-5 words (empty string if is_study=false).\n"
+                f"Look at this screenshot. The window title hints: category='{hint_category}', topic='{hint_topic}'.\n\n"
+                f"Classify what the user is actually doing. Return ONLY this JSON:\n"
+                f'{{"active": true/false, "category": "<cat>", "topic": "<2-5 word topic>"}}\n\n'
+                f"Categories:\n"
+                f"  study      — reading docs, tutorial, Wikipedia, research paper, educational video\n"
+                f"  gaming     — browsing games, watching gameplay, on Steam, game review/trailer\n"
+                f"  news       — reading news, current events, tech news, live updates\n"
+                f"  coding     — writing code in VS Code, reading GitHub, Stack Overflow\n"
+                f"  entertainment — movie, TV show, music, social media, casual YouTube\n"
+                f"  other      — anything else not worth interrupting for\n\n"
+                f"active = false if the screen is idle, locked, empty, or not clearly in one of the above.\n"
+                f"topic = specific subject in 2-5 words (empty string if active=false or category=other/entertainment).\n"
                 f"Return ONLY the JSON. No explanation."
             )
 
-            import time as _time
-            elapsed = _time.time() - self._llm._last_call_time
+            # Rate limit guard
+            elapsed = time.time() - self._llm._last_call_time
             if elapsed < 1.0:
-                _time.sleep(1.0 - elapsed)
+                time.sleep(1.0 - elapsed)
+            self._llm._last_call_time = time.time()
 
-            self._llm._last_call_time = _time.time()
             response = self._llm.client.models.generate_content(
                 model=self._llm.config.model,
                 contents=[
@@ -237,19 +326,36 @@ class ActivityMonitor:
                     prompt,
                 ],
             )
-            raw = response.text.strip()
+            raw = response.text.strip().strip("`").strip()
+            if raw.lower().startswith("json"):
+                raw = raw[4:].strip()
 
             import json as _json
-            cleaned = raw.strip("`").strip()
-            if cleaned.lower().startswith("json"):
-                cleaned = cleaned[4:].strip()
-            data = _json.loads(cleaned)
+            data = _json.loads(raw)
 
-            if data.get("is_study") and data.get("topic"):
-                return str(data["topic"]).strip()
-            return None
+            if not data.get("active", False):
+                return None
+            category = data.get("category", "other").strip().lower()
+            topic = data.get("topic", "").strip()
+
+            if category in ("other", "entertainment") or not topic:
+                if category == "entertainment":
+                    # Still update context graph silently
+                    self._update_context_graph(hint_topic, "entertainment")
+                return None
+
+            return (topic, category)
 
         except Exception as e:
-            logger.warning(f"Vision confirm failed: {e}")
-            # Tier 1 was confident enough — fall back to hint topic
-            return hint_topic
+            logger.warning(f"Vision confirm failed: {e} — using Tier 1 result")
+            return (hint_topic, hint_category)
+
+    def _update_context_graph(self, topic: str, category: str) -> None:
+        """Silently update context graph with detected activity."""
+        if not topic:
+            return
+        try:
+            from core import context_graph as cg
+            cg.update_focus(topic)
+        except Exception:
+            pass
