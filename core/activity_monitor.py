@@ -67,6 +67,26 @@ _CATEGORY_PATTERNS: dict[str, re.Pattern] = {
     ),
 }
 
+# URL domain → category mapping (checked when title keywords miss)
+# Covers the case where article titles don't contain site keywords
+_DOMAIN_CATEGORIES: dict[str, str] = {
+    # news
+    "bbc.com": "news", "bbc.co.uk": "news", "cnn.com": "news",
+    "reuters.com": "news", "bloomberg.com": "news", "theverge.com": "news",
+    "techcrunch.com": "news", "wired.com": "news", "ycombinator.com": "news",
+    "news.ycombinator.com": "news", "reddit.com": "news",
+    # study
+    "wikipedia.org": "study", "medium.com": "study", "substack.com": "study",
+    "arxiv.org": "study", "scholar.google.com": "study",
+    "stackoverflow.com": "study", "devdocs.io": "study", "mdn.io": "study",
+    "developer.mozilla.org": "study",
+    # coding
+    "github.com": "coding", "gitlab.com": "coding", "bitbucket.org": "coding",
+    # gaming
+    "store.steampowered.com": "gaming", "steampowered.com": "gaming",
+    "ign.com": "gaming", "gamespot.com": "gaming", "pcgamer.com": "gaming",
+}
+
 # Topics/titles too generic to surface a suggestion for
 _SKIP_TOPICS = {"youtube", "google", "chrome", "browser", "new tab", "twitch", ""}
 
@@ -101,18 +121,83 @@ def _get_active_window_title() -> str:
         return ""
 
 
+def _get_active_browser_url() -> str:
+    """
+    Read the current URL from the active browser window using Windows
+    UI Automation — no keystrokes, no clipboard interference.
+    Works with Chrome, Opera, Edge. Returns "" on any failure.
+    """
+    try:
+        import ctypes
+        import ctypes.wintypes
+
+        hwnd = ctypes.windll.user32.GetForegroundWindow()
+        length = ctypes.windll.user32.GetWindowTextLengthW(hwnd)
+        buf = ctypes.create_unicode_buffer(length + 1)
+        ctypes.windll.user32.GetWindowTextW(hwnd, buf, length + 1)
+        title = buf.value.strip().lower()
+        if not any(b in title for b in ("chrome", "opera", "edge", "firefox", "brave")):
+            return ""
+
+        # UI Automation via comtypes
+        import comtypes.client
+        import comtypes.gen
+
+        UIAutomationCore = comtypes.client.GetModule("UIAutomationCore.dll")
+        from comtypes.gen.UIAutomationClient import CUIAutomation8, IUIAutomation
+        uia = comtypes.CoCreateInstance(CUIAutomation8, interface=IUIAutomation)
+
+        element = uia.ElementFromHandle(hwnd)
+        # Address bar in Chrome/Edge has AutomationId "address and search bar"
+        # or ControlType Edit at the top of the window
+        condition = uia.CreatePropertyCondition(
+            30003,  # UIA_ControlTypePropertyId
+            50004,  # UIA_Edit control type
+        )
+        edit = element.FindFirst(0x4, condition)  # TreeScope_Descendants
+        if edit is None:
+            return ""
+        url = edit.CurrentValue
+        return url.strip() if url and url.startswith("http") else ""
+    except Exception:
+        return ""
+
+
 def _slugify(text: str) -> str:
     return re.sub(r"\W+", "_", text.lower()).strip("_")[:60]
 
 
-def _tier1_classify(title: str) -> Optional[str]:
+def _classify_by_url(url: str) -> Optional[str]:
+    """Check URL against known domain → category map."""
+    if not url:
+        return None
+    try:
+        from urllib.parse import urlparse
+        host = urlparse(url).netloc.lower().lstrip("www.")
+        # Exact match
+        if host in _DOMAIN_CATEGORIES:
+            return _DOMAIN_CATEGORIES[host]
+        # Suffix match — e.g. "sport.bbc.com" → "bbc.com"
+        for domain, cat in _DOMAIN_CATEGORIES.items():
+            if host.endswith(domain):
+                return cat
+    except Exception:
+        pass
+    return None
+
+
+def _tier1_classify(title: str, url: str = "") -> Optional[str]:
     """
-    Run Tier 1 keyword matching against all category patterns.
+    Run Tier 1 classification against title keywords then URL domain.
     Returns the matched category name or None.
     """
+    # Title keywords first (fast, no subprocess)
     for category, pattern in _CATEGORY_PATTERNS.items():
         if pattern.search(title):
             return category
+    # URL domain fallback — catches "Michael Dunlop: Ducati..." on bbc.com/sport
+    if url:
+        return _classify_by_url(url)
     return None
 
 
@@ -189,8 +274,12 @@ class ActivityMonitor:
         if not title:
             return
 
-        # Tier 1 — classify by window title keywords
+        # Tier 1 — classify by title keywords, fall back to URL domain
+        # URL fetch only attempted when title keywords miss (avoids subprocess cost)
         category = _tier1_classify(title)
+        if not category:
+            url = _get_active_browser_url()
+            category = _tier1_classify(title, url)
         if not category:
             return
 

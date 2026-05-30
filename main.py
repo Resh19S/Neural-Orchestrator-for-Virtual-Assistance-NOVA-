@@ -519,8 +519,10 @@ def _nova_worker(args, hud) -> None:
     from core.activity_monitor import ActivityMonitor
     from hud import nova_hud as _hud_mod
     activity_monitor = ActivityMonitor(llm)
-    activity_monitor.enabled = getattr(hud, "monitor_on", False)
-    activity_monitor.dnd     = getattr(hud, "dnd_on", False)
+    # Read initial state from the actual NOVAHud instance, not the bridge
+    _hud_inst = getattr(getattr(hud, "_creator", None), "hud_instance", None)
+    activity_monitor.enabled = getattr(_hud_inst, "monitor_on", False)
+    activity_monitor.dnd     = getattr(_hud_inst, "dnd_on", False)
 
     def _on_monitor_toggled(on: bool) -> None:
         activity_monitor.enabled = on
