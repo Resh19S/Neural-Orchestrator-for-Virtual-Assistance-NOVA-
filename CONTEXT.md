@@ -365,6 +365,44 @@ Multi-category proactive detection. Watches window title every 15s.
 - VS Code truncated title bypassed cooldown (`…` suffix made slug different every tick — now normalised)
 - BBC Sport articles not detected (article title had no keywords — URL domain fallback via UIAutomation added)
 - DND ON yet suggestion fired (hud_prefs.json `dnd:true` not reaching activity_monitor at init — fixed)
+- `"open my github profile"` → opened `https://github.com` instead of `https://github.com/Resh19S` — three root causes: fuzzy matcher used `OPEN_URL` not `OPEN_URL_SHORTCUT`; regex extracted `"github profile"` instead of `"my github"`; `fuzzy_lookup` substring match picked shorter key over more specific one — all fixed
+- All browser focus calls hardcoded to `"Chrome"` — silently failed for Opera users; now tries Chrome → Opera → Edge → Firefox → Brave in order
+
+---
+
+## LLM Routing Stats (last 3 days, 46 routing events)
+
+| Layer | Count | % | Notes |
+|---|---|---|---|
+| Regex | 33 | 72% | Zero cost, <1ms |
+| Conversational follow-up | 4 | 9% | Regex-detected ANSWER → `generate_response()` direct |
+| Fuzzy matcher | 2 | 4% | Zero API cost, ~5ms |
+| Ollama | 2 | 4% | Both timed out (cold CPU), fell to Gemini |
+| Gemini direct | 5 | 11% | No local match, compound/PLAN commands |
+
+**Ollama success rate: 0%** — both calls hit cold-load timeout. Warm Ollama (used earlier in same session) would succeed.
+
+**Gemini token usage (97 calls, ~3 days):** ~107,500 tokens total — ~10.7% of free tier daily quota spread over 3 days. ~$0.008 paid cost. Activity monitor Tier 2 was the dominant driver (~49% of tokens) — cooldown bugs now fixed.
+
+**How to identify which backend handled a command in logs:**
+- `Local pattern matched` → regex, no LLM
+- `IntentMatcher: matched` → fuzzy, no LLM
+- `get_intents: using Ollama` → Ollama
+- Gemini HTTP call with no Ollama line → Gemini
+- `Conversational follow-up` → `generate_response()` direct to Gemini
+
+---
+
+## PLAN Pipeline — Verified Working
+
+`"search for the best FastAPI alternatives and tell me what's new"` confirmed pipeline:
+```
+No local match → LLM → PLAN (2 steps)
+  Step 1: SEARCH_GOOGLE "best FastAPI alternatives" → browser opened
+  Step 2: READ_SCREEN (3.5s wait + browser focus) → Gemini vision reads results
+  Answer from vision — NOT from training data
+```
+Gemini answered from what was on screen, not from training knowledge. Pipeline matches README description exactly.
 
 ---
 
