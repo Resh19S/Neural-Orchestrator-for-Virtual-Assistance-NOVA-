@@ -1108,9 +1108,9 @@ class Commander:
 
         effective_topic = topic or recent_search
 
-        # Only focus Chrome and wait if we're actually reading search results
+        # Only focus browser and wait if we're actually reading search results
         if effective_topic and recent_search:
-            focused = _focus_window_by_title("Chrome")
+            focused = any(_focus_window_by_title(b) for b in ("Chrome", "Opera", "Edge", "Firefox", "Brave"))
             if focused:
                 _time.sleep(1.5)
 
@@ -1509,7 +1509,8 @@ class Commander:
             # Search Google
             browser.open_url(f"https://www.google.com/search?q={query.replace(' ', '+')}")
             _time.sleep(3.5)
-            _focus_window_by_title("Chrome")
+            for _b in ("Chrome", "Opera", "Edge", "Firefox", "Brave"):
+                if _focus_window_by_title(_b): break
             _time.sleep(0.5)
 
             try:
@@ -1529,7 +1530,8 @@ class Commander:
                     clicked = click_top_result(source_hint=hint)
                     if clicked:
                         _time.sleep(4.0)   # wait for article to load
-                        _focus_window_by_title("Chrome")
+                        for _b in ("Chrome", "Opera", "Edge", "Firefox", "Brave"):
+                            if _focus_window_by_title(_b): break
                         _time.sleep(0.3)
                         article_frames = capture_scroll_screenshots(
                             scroll_steps=3, scroll_amount=-600, wait_between=0.7
@@ -1618,11 +1620,13 @@ class Commander:
 
             logger.debug(f"Plan step {i}/{len(steps)}: {step['action']} {filled_params}")
 
-            # When READ_SCREEN follows a browser action in a plan, focus Chrome
-            # and wait for the page to fully render before capturing.
+            # When READ_SCREEN follows a browser action in a plan, focus the
+            # browser and wait for the page to fully render before capturing.
             if step["action"] == "READ_SCREEN" and i > 1:
                 import time
-                _focus_window_by_title("Chrome")
+                for _browser in ("Chrome", "Opera", "Edge", "Firefox", "Brave"):
+                    if _focus_window_by_title(_browser):
+                        break
                 time.sleep(3.5)
 
             result = self._dispatch(step, goal)
