@@ -245,11 +245,74 @@ Both `"run protocol X"` and `"run X protocol"` match the regex — either word o
 
 ## GitHub
 Repository: https://github.com/Resh19S/Neural-Orchestrator-for-Virtual-Assistance-NOVA-
-Branch: master — initial commit pushed (v13.0, 59 files)
+Branch: master — latest push (v13.x, active development)
 
 ---
 
-## Bugs Fixed (recent sessions)
+## New Modules (recent sessions)
+
+### `core/intent_matcher.py`
+Embedding-based fuzzy intent classifier. `sentence-transformers all-MiniLM-L6-v2` (~90MB).
+- Warms up in background thread at startup (~1s), costs ~3-8ms per query
+- ~100 anchor phrases covering every action type
+- Pipeline position: regex → **fuzzy matcher** → LLM
+- Handles typos, synonyms, missing apostrophes, alternate phrasing
+- Threshold: 0.52 cosine similarity — below that falls through to LLM
+
+### `core/session_memory.py`
+Cross-session persistent memory. `data/session_memory.json`.
+- Entry types: `preference`, `fact`, `correction`, `context`
+- Scored retrieval: `recency*0.4 + frequency*0.6`, top 15 injected into every LLM prompt
+- Auto-detect: fires on ANSWER dispatch, detects save-worthy phrases silently
+- Voice: `"remember that X"`, `"forget X"`, `"what do you remember"`
+- Max 200 entries, prunes lowest-scored on overflow
+- Async writes, never blocks pipeline
+
+### `core/context_graph.py`
+Real-time working state tracker. `data/context_graph.json`.
+- Tracks: `active_focus` (project + path), `active_mode` (protocol name), `pending_threads`
+- Auto-updated from: OPEN_FOLDER, OPEN_IN_VSCODE, EXECUTE_PROTOCOL, research start/complete, activity_monitor
+- `infer_focus_from_path()` extracts project name from any folder path
+- Context block injected into LLM system prompt alongside session memory
+- Async writes, never blocks
+
+---
+
+## Updated Pipeline (input_preprocessor.py)
+
+Step 0 added — **Intent Extractor**:
+```
+raw text
+  → extract_intent()          # splits noise preamble from command
+      ├─ context clause        → saved to session_memory + context_graph (background)
+      │                        → if MEMORY_OP pattern matches, dispatched immediately
+      │                          (e.g. "I moved internship to desktop" → updates learned_locations.json)
+      └─ command clause        → continues through normal pipeline
+  → politeness strip
+  → pronoun resolution
+  → separator normalization
+  → regex / fuzzy / LLM
+```
+
+Handles:
+- `"I'll be working on Nova today, open nova folder"` → saves focus, routes clean command
+- `"just a heads up I moved internship to desktop, open it"` → updates location, opens new path
+- `"by the way I prefer dark themes, search pytorch docs"` → saves preference, searches
+- `"ill be focusing on rex today so open rex in vscode"` → saves focus, opens in vscode
+- Whisper no-apostrophe variants: `"ill be"`, `"whats"` handled throughout
+
+---
+
+## LLM System Context (what Gemini/Ollama sees at every call)
+```
+[user profile block]
+[session memory block]     ← top 15 scored entries from session_memory.json
+[context graph block]      ← active_focus, active_mode, pending_threads
+```
+
+---
+
+## Bugs Fixed (all sessions)
 - "search it" → searched literal "it" (fixed `_SUBJECT_IT_PATTERN` in preprocessor)
 - `NameError: stripped` in `_do_open_in_vscode`
 - Research confirmation loop (removed `_pending_research`, fires directly)
@@ -264,14 +327,28 @@ Branch: master — initial commit pushed (v13.0, 59 files)
 - Ollama timeout too short for cold CPU load (bumped to `max(config.timeout, 25.0)`)
 - Settings panel squished (SETTINGS_H bumped to 460px)
 - Ravenfield exe path wrong in config.yaml (corrected to `C:/games/Ravenfield/ravenfield.exe`)
+- `"whats on my screen"` → ANSWER instead of READ_SCREEN (Whisper drops apostrophes, fixed `what(?:'?s|\s+is)`)
+- `"forget the opera preference"` → no match (fuzzy token matching in `forget_by_content`)
+- `"list all memories"` regex miss (expanded SESSION_MEMORY list patterns)
+- `"from now on always..."` → PERSONALITY_CHANGE instead of SESSION_MEMORY (added explicit save pattern before PC)
+- `"show all memories"` → MINIMIZE_ALL collision (tightened MINIMIZE_ALL to require "windows" after "show all")
+- `sentence_transformers` missing in NOVA venv (was only in system Python, now installed in venv)
 
 ---
 
-## Next: Planned Features
-- **Keyword pre-classifier** — lightweight heuristic to decide Ollama vs Gemini before sending full prompt (fixes `auto` mode routing blind spot)
-- **RAG cross-session memory** — ChromaDB/FAISS vector store, embedded past commands/corrections
-- **LoRA fine-tuning pipeline** — nightly correction-based fine-tune on llama3.2:3b
-- **Sub-agent specialists** — TinyBERT intent classifier (<10ms), local vision model
-- **Parallel task execution** — multi-thread dispatch, HUD tracks all threads
-- **Gmail + Google Calendar** — voice-driven email/calendar
+## HUD Icons Reference
+| Icon | Name | What it does |
+|---|---|---|
+| Speaker | Mute | TTS on/off — NOVA still processes and shows responses, just doesn't speak |
+| Eye | Activity monitor | Watches active window title every 15s, suggests research when studying |
+| Moon | Do Not Disturb | Silences proactive suggestions without stopping the monitor loop |
+
+---
+
+## Next: Planned / In Progress
+- **Terminal execution (Phase A)** — run commands in Windows Terminal, read output back
+- **Context graph hardening** — multi-clause noise (multiple side-effects in one preamble)
+- **Proactive intelligence** — NOVA notices patterns, suggests without being asked
+- **Claude API code generation** — route "write/scaffold/build" to claude-haiku
+- **Gmail + Google Calendar** — voice-driven email/calendar (Phase E)
 - **GPU inference** — waiting on Ollama Vulkan backend for RDNA2 (RX 6500M)
