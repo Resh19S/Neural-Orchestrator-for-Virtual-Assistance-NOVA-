@@ -21,8 +21,8 @@ logger = logging.getLogger(__name__)
 _POLITENESS_PREFIX = re.compile(
     r"^(?:(?:can|could|would|will)\s+you\s+(?:please\s+)?|"
     r"please\s+|"
-    r"hey(?:\s+nova)?,?\s+|"
-    r"nova,?\s+)",
+    r"hey(?:\s+nova)?\s*,?\s+|"
+    r"nova[\s,]+)",  # handles "nova," "nova, " "nova " "nova,im" all variants
     re.IGNORECASE,
 )
 

@@ -1171,8 +1171,11 @@ class Commander:
         if not browser.open_url(url):
             return CommandResult(False, "Couldn't open news source", True, "I couldn't open the news page.")
 
-        # Wait for page to load before capturing
-        _time.sleep(4.0)
+        # Wait for page to load — heavy JS news sites (worldmonitor.app etc) need
+        # longer than a static page. Focus browser first so the tab is active.
+        for _b in ("Chrome", "Opera", "Edge", "Firefox", "Brave"):
+            if _focus_window_by_title(_b): break
+        _time.sleep(8.0)
 
         frames = web_reader.capture_scroll_screenshots(scroll_steps=5)
         if not frames:
