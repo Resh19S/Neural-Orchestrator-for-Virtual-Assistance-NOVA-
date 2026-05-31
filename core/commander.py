@@ -648,11 +648,30 @@ class Commander:
                 hint += " Say a URL or search query to continue."
             return CommandResult(True, f"Opened {app_name}", True, hint)
 
-        # Unknown app — ask the user for the path and remember it
+        # Not in whitelist — search the filesystem before asking the user
+        logger.info(f"App '{app_name}' not in registry — searching filesystem...")
+        found_path = apps.find_app_exe(app_name)
+        if found_path:
+            import subprocess as _sp
+            try:
+                if found_path.startswith("shell:"):
+                    _sp.Popen(["start", "", found_path], shell=True)
+                else:
+                    _sp.Popen([found_path])
+                app_memory.remember(app_name, found_path)
+                logger.info(f"Found and saved '{app_name}' → {found_path}")
+                return CommandResult(
+                    True, f"Opened {app_name}: {found_path}",
+                    True, f"Found {app_name} and opened it, Sir. I've saved the location so it'll be instant next time."
+                )
+            except Exception as e:
+                logger.warning(f"Found exe but launch failed: {e}")
+
+        # Nothing found — ask the user for the path and remember it
         self._pending_app_learn = app_name
         return CommandResult(
             False, f"App not found: '{app_name}'",
-            True, f"I don't know where {app_name} is. What's the full path to the exe?"
+            True, f"I couldn't find {app_name} on your system, Sir. What's the full path to the exe? I'll save it."
         )
 
     def _do_close_app(self, app_name: str) -> CommandResult:
@@ -1395,11 +1414,20 @@ class Commander:
     def _do_open_url_shortcut(self, name: str) -> CommandResult:
         if not name:
             return CommandResult(False, "No URL name", True, "Which saved URL should I open?")
+
+        # If a learned app exists by this name, prefer the desktop app over the URL
+        learned_path = app_memory.lookup(name)
+        if learned_path:
+            from pathlib import Path as _Path
+            if _Path(learned_path).exists():
+                import subprocess as _sp
+                _sp.Popen([learned_path])
+                return CommandResult(True, f"Opened app: {name}", True, f"{name.capitalize()} opened.")
+
         match = quick_urls.fuzzy_lookup(name)
         if not match:
-            all_urls = quick_urls.list_urls()
-            return CommandResult(False, f"No saved URL called '{name}'", True,
-                                 f"I don't have a URL saved as '{name}'. {all_urls}")
+            # No URL shortcut either — fall through to full app open flow
+            return self._do_open_app(name)
         _matched_name, url = match
         success = browser.open_url(url)
         search_history.record(url, "url")
