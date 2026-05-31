@@ -97,6 +97,7 @@ class Commander:
         self._last_research_path: str = ""  # path of most recently completed research file
         self._pending_overwrite_url: Optional[tuple[str, str]] = None  # (name, new_url) awaiting confirm
         self._pending_app_url_choice: Optional[tuple[str, str]] = None  # (app_name, fallback_url) — yes=open url, no=ask for path
+        self._pending_rich_suggestion: Optional[dict] = None  # intent dict awaiting yes/no from rich_parse suggestion
 
     def process(self, command_text: str) -> CommandResult:
         """
@@ -126,6 +127,7 @@ class Commander:
             self._pending_memory_edit    = None
             self._pending_overwrite_url  = None
             self._pending_app_url_choice = None
+            self._pending_rich_suggestion = None
             return CommandResult(True, "Cancelled", True, "Got it, never mind.")
 
         # ── Pending URL overwrite confirmation ───────────────────────────────────
@@ -216,6 +218,26 @@ class Commander:
                 self._pending_app_learn = app_name
                 return CommandResult(False, "Didn't catch that", True,
                                      f"Say 'yes' to open in browser or give me the full path to the exe.")
+
+        # ── Pending rich suggestion: user said yes/no to NOVA's proactive offer ──
+        if self._pending_rich_suggestion:
+            intent = self._pending_rich_suggestion
+            self._pending_rich_suggestion = None
+            lower = text.lower().strip()
+            yes = any(w in lower for w in ["yes", "yeah", "yep", "sure", "do it", "go ahead",
+                                            "run it", "open it", "execute", "absolutely"])
+            no  = any(w in lower for w in ["no", "nope", "nah", "skip", "don't", "cancel",
+                                            "not now", "nevermind", "nvm"])
+            if yes:
+                result = self._dispatch(intent, text)
+                return CommandResult(result.success, f"Rich suggestion executed: {result.message}",
+                                     result.needs_speech, result.speech_text)
+            elif no:
+                return CommandResult(True, "Suggestion declined", True, "Got it, Sir.")
+            else:
+                # Treat as a new command — put suggestion back and process normally
+                self._pending_rich_suggestion = intent
+                # Fall through to normal processing
 
         # ── Pending app learning: user is responding with an exe path ────────
         if self._pending_app_learn:
@@ -403,6 +425,18 @@ class Commander:
                 context_str = self.context.get_context_string()
                 response = self.llm.generate_response(text, context_str)
                 return CommandResult(True, f"Answer: {response}", True, response)
+
+            # Rich parse — fires for long conversational inputs that mix context + commands.
+            # Extracts actions, saves context notes, and surfaces a proactive suggestion.
+            if _is_rich_command(text):
+                logger.debug(f"Rich parse triggered for: '{text[:60]}'")
+                context_str = self.context.get_context_string()
+                rich = self.llm.rich_parse(text, context_str)
+                if rich:
+                    result = self._handle_rich_parse(rich, text)
+                    if result is not None:
+                        return result
+                    # None = nothing actionable, fall through to get_intents
 
             logger.debug(f"No local match for: '{text}', sending to LLM")
             context_str = self.context.get_context_string()
@@ -1210,6 +1244,81 @@ class Commander:
         self._pending_suggestions = []
         return CommandResult(True, "Startup history cleared", True,
             "Done. I've wiped the startup routine. I'll learn a new one as you use NOVA.")
+
+    def _handle_rich_parse(self, rich: dict, original_text: str) -> CommandResult:
+        """
+        Process the result of llm.rich_parse():
+          - Execute extracted intents
+          - Save context notes to session_memory + context_graph
+          - Surface proactive suggestion as a pending yes/no
+        """
+        from core.session_memory import remember as _remember
+        from core import context_graph as _cg
+
+        # Save context notes async
+        notes = rich.get("context_notes", [])
+        if notes:
+            import threading as _t
+            def _save_notes():
+                for note in notes:
+                    if note and len(note) > 4:
+                        _remember(note, memory_type="context")
+                        hint = _cg.infer_focus_from_path(note)
+                        if hint:
+                            _cg.update_focus(hint)
+            _t.Thread(target=_save_notes, daemon=True, name="rich-ctx-save").start()
+            logger.debug(f"Rich parse: saved {len(notes)} context notes")
+
+        # Execute intents
+        intents = rich.get("intents", [])
+        if not intents:
+            # No explicit command — just context + possible suggestion
+            pass
+        else:
+            results = []
+            for intent in intents:
+                action = intent.get("action", "UNKNOWN")
+                if action not in ("UNKNOWN", "ANSWER"):
+                    r = self._dispatch(intent, original_text)
+                    results.append(r)
+            if not results and not rich.get("suggestion"):
+                # Fell through completely — let normal pipeline handle it
+                return None  # caller will fall through to get_intents
+
+        # Surface suggestion as a pending yes/no
+        suggestion = rich.get("suggestion")
+        if suggestion and suggestion.get("text") and suggestion.get("action"):
+            sug_text = suggestion["text"]
+            sug_action = suggestion["action"]
+            sug_params = suggestion.get("params", {})
+
+            # Store as a one-shot pending suggestion
+            self._pending_rich_suggestion = {
+                "action": sug_action,
+                "parameters": sug_params,
+                "needs_response": False,
+                "response_text": "",
+            }
+
+            # Build combined response
+            if intents and results:
+                executed = ", ".join(i.get("action", "") for i in intents)
+                speech = f"{sug_text}"
+                msg = f"Rich parse: executed [{executed}], suggestion pending"
+            else:
+                speech = sug_text
+                msg = f"Rich parse: suggestion pending — {sug_action}"
+
+            logger.info(f"Rich parse suggestion: {sug_action} — '{sug_text[:60]}'")
+            return CommandResult(True, msg, True, speech)
+
+        # Intents executed, no suggestion
+        if intents and results:
+            last = results[-1]
+            return CommandResult(last.success, f"Rich parse: {last.message}", last.needs_speech, last.speech_text)
+
+        # Nothing actionable — fall through to normal pipeline
+        return None
 
     def _do_session_memory(self, op: str, content: str) -> CommandResult:
         """Handle explicit cross-session memory commands."""
@@ -2625,6 +2734,43 @@ def _resolve_fuzzy_params(fuzzy: dict, text: str, patterns: list) -> dict:
         "_fuzzy": True,
         "_confidence": fuzzy.get("_confidence", 0),
     }
+
+
+def _is_rich_command(text: str) -> bool:
+    """
+    Returns True when the input is long and conversational enough to warrant
+    rich_parse() — i.e. it mixes context/preamble with an actual command.
+
+    Fires when ALL of:
+    - Length > 50 chars (short commands handled by regex/fuzzy)
+    - Contains at least one conversational marker (greeting, transition, time ref)
+    - Contains at least one command verb (so it's not pure small talk)
+    """
+    if len(text) < 50:
+        return False
+
+    lower = text.lower()
+
+    _CONVERSATIONAL_MARKERS = re.compile(
+        r"\b(?:good\s+(?:morning|afternoon|evening|night)|wake\s+up|hey\s+nova|"
+        r"done\s+(?:playing|working|watching|coding|studying)|"
+        r"finished\s+(?:playing|working|with)|"
+        r"switching\s+to|moving\s+(?:on\s+)?to|have\s+to\s+(?:work|code|study)|"
+        r"going\s+to\s+(?:work|code|study|start)|"
+        r"for\s+(?:the\s+next\s+)?\d+\s+hours?|"
+        r"mind\s+(?:opening|launching|starting)|"
+        r"i(?:'m|\s+am)\s+(?:going|about|done|finished|switching)|"
+        r"just\s+(?:finished|done|wrapped))\b",
+        re.IGNORECASE,
+    )
+
+    _COMMAND_VERBS = re.compile(
+        r"\b(?:open|launch|start|run|search|play|create|close|show|find|"
+        r"execute|load|pull up|bring up|mind opening)\b",
+        re.IGNORECASE,
+    )
+
+    return bool(_CONVERSATIONAL_MARKERS.search(lower)) and bool(_COMMAND_VERBS.search(lower))
 
 
 def _is_conversational_followup(text: str, context: "ContextManager") -> bool:

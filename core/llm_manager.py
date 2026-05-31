@@ -482,6 +482,70 @@ class LLMManager:
             return "I'm having trouble reaching the network right now."
         return "Sorry, I couldn't get an answer right now."
 
+    def rich_parse(self, text: str, context: str = "") -> Optional[dict]:
+        """
+        Parse a long conversational command into structured actions + context + suggestion.
+
+        Used when the input is too natural/complex for regex or simple intent parse:
+          "wake up nova, done playing games, mind opening my github to review commits"
+          → intents:    [OPEN_URL_SHORTCUT "my github"]
+          → context:    ["done playing games", "switching to work"]
+          → suggestion: {"text": "Should I run the work protocol?", "action": "EXECUTE_PROTOCOL", "params": {"name": "work"}}
+
+        Returns a dict with keys: intents, context_notes, suggestion
+        Returns None on failure (caller falls back to get_intents).
+        """
+        system_block = (self._system_context + "\n\n") if self._system_context else ""
+        prompt = (
+            f"{system_block}"
+            f"You are parsing a natural, conversational voice command from a Windows desktop user.\n"
+            f"The user may include greetings, context about what they were doing, what they're switching to,\n"
+            f"time references, and one or more actual commands — all in one sentence.\n\n"
+            f"Recent history:\n{context if context else '(none)'}\n\n"
+            f"Input: \"{text}\"\n\n"
+            f"Return ONLY this JSON:\n"
+            f"{{\n"
+            f'  "intents": [...],\n'
+            f'  "context_notes": ["string", ...],\n'
+            f'  "suggestion": {{"text": "...", "action": "...", "params": {{}}}} or null\n'
+            f"}}\n\n"
+            f"Rules:\n"
+            f"- intents: list of action objects in the same format as normal intent parse.\n"
+            f"  Extract ONLY explicit commands (open X, search X, run X). Ignore greetings and filler.\n"
+            f"- context_notes: short strings capturing meaningful context clues — what the user was doing,\n"
+            f"  what they're switching to, time references, mood signals. Max 3 notes. Empty list if nothing notable.\n"
+            f"  Examples: 'done playing games', 'switching to work session', 'working for 3 hours'\n"
+            f"- suggestion: ONE proactive suggestion NOVA should offer based on context clues.\n"
+            f"  Only suggest if there's a strong signal — e.g. 'switching to work' → suggest work protocol.\n"
+            f"  suggestion.text must be a natural spoken question NOVA will say aloud.\n"
+            f"  suggestion.action must be a valid NOVA action. null if no strong suggestion.\n"
+            f"  Good signals: 'have to work' → suggest work/focus protocol.\n"
+            f"                'done working' → suggest rest protocol.\n"
+            f"                'going to code' → suggest opening VS Code or dev workspace.\n"
+            f"                'for X hours' → suggest focus/timer protocol.\n"
+            f"- Return ONLY the JSON. No explanation.\n"
+        )
+
+        raw = self._call_with_retry(prompt)
+        if not raw or raw == "__NETWORK_ERROR__":
+            return None
+
+        try:
+            import json as _json
+            cleaned = raw.strip().strip("`").strip()
+            if cleaned.lower().startswith("json"):
+                cleaned = cleaned[4:].strip()
+            data = _json.loads(cleaned)
+            # Validate structure
+            if "intents" not in data:
+                return None
+            if not isinstance(data["intents"], list):
+                return None
+            return data
+        except Exception as e:
+            logger.debug(f"rich_parse: JSON parse failed — {e}")
+            return None
+
     def create_plan(self, goal: str, context: str = "") -> list[dict]:
         """
         Decompose a multi-step goal into an ordered list of action steps.
