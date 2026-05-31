@@ -218,9 +218,17 @@ class IntentMatcher:
 
         Returns an intent dict (same shape as _try_local_match) or None if:
         - model not ready
+        - text too long (conversational sentence, not a command)
         - best similarity below threshold
         - matched action is ANSWER (those must go to LLM for content)
         """
+        # Fuzzy matcher is designed for short commands and typo variants.
+        # Long sentences (>60 chars) are conversational — a fragment inside
+        # them may accidentally score ~0.5 against an anchor, causing the
+        # whole sentence to be passed as a parameter. Let rich_parse/LLM handle.
+        if len(text) > 60:
+            return None
+
         with self._lock:
             if not self._ready:
                 return None
