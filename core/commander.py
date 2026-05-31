@@ -628,51 +628,8 @@ class Commander:
     def _do_open_app(self, app_name: str) -> CommandResult:
         if not app_name:
             return CommandResult(False, "No app name provided", True, "Which app should I open?")
-
-        # Check learned apps first (persisted across sessions)
-        learned_path = app_memory.lookup(app_name)
-        if learned_path:
-            from pathlib import Path as _Path
-            import subprocess
-            if _Path(learned_path).exists():
-                subprocess.Popen([learned_path])
-                return CommandResult(True, f"Opened {app_name}", True, f"{app_name.capitalize()} opened.")
-            else:
-                # Path was learned but no longer valid — forget and fall through
-                app_memory.forget(app_name)
-
-        success = apps.open_app(app_name)
-        if success:
-            hint = f"{app_name.capitalize()} opened."
-            if app_name.lower() in ("chrome", "google chrome"):
-                hint += " Say a URL or search query to continue."
-            return CommandResult(True, f"Opened {app_name}", True, hint)
-
-        # Not in whitelist — search the filesystem before asking the user
-        logger.info(f"App '{app_name}' not in registry — searching filesystem...")
-        found_path = apps.find_app_exe(app_name)
-        if found_path:
-            import subprocess as _sp
-            try:
-                if found_path.startswith("shell:"):
-                    _sp.Popen(["start", "", found_path], shell=True)
-                else:
-                    _sp.Popen([found_path])
-                app_memory.remember(app_name, found_path)
-                logger.info(f"Found and saved '{app_name}' → {found_path}")
-                return CommandResult(
-                    True, f"Opened {app_name}: {found_path}",
-                    True, f"Found {app_name} and opened it, Sir. I've saved the location so it'll be instant next time."
-                )
-            except Exception as e:
-                logger.warning(f"Found exe but launch failed: {e}")
-
-        # Nothing found — ask the user for the path and remember it
-        self._pending_app_learn = app_name
-        return CommandResult(
-            False, f"App not found: '{app_name}'",
-            True, f"I couldn't find {app_name} on your system, Sir. What's the full path to the exe? I'll save it."
-        )
+        # Delegate to the unified smart resolver
+        return self._do_open_url_shortcut(app_name)
 
     def _do_close_app(self, app_name: str) -> CommandResult:
         if not app_name:
@@ -1412,28 +1369,79 @@ class Commander:
         return CommandResult(True, msg, True, msg)
 
     def _do_open_url_shortcut(self, name: str) -> CommandResult:
+        """
+        Smart resolver — tries in this order:
+          1. learned_apps.json (previously discovered desktop app)
+          2. APP_REGISTRY whitelist (known desktop apps)
+          3. Filesystem search (find_app_exe — discovers new desktop apps)
+          4. quick_urls.json (saved URL shortcuts)
+          5. Built-in web service map (known services without a saved shortcut)
+          6. Ask the user
+        """
         if not name:
             return CommandResult(False, "No URL name", True, "Which saved URL should I open?")
 
-        # If a learned app exists by this name, prefer the desktop app over the URL
+        # 1. Learned app path (previously saved via discovery or user input)
         learned_path = app_memory.lookup(name)
         if learned_path:
             from pathlib import Path as _Path
+            import subprocess as _sp
+            if learned_path.startswith("shell:"):
+                _sp.Popen(["start", "", learned_path], shell=True)
+                return CommandResult(True, f"Opened app: {name}", True, f"{name.capitalize()} opened.")
             if _Path(learned_path).exists():
-                import subprocess as _sp
                 _sp.Popen([learned_path])
                 return CommandResult(True, f"Opened app: {name}", True, f"{name.capitalize()} opened.")
+            app_memory.forget(name)  # stale path — fall through
 
+        # 2. APP_REGISTRY whitelist
+        if apps.open_app(name):
+            return CommandResult(True, f"Opened {name}", True, f"{name.capitalize()} opened.")
+
+        # 3. Filesystem search — discovers desktop/store apps not in whitelist
+        logger.info(f"Searching filesystem for app: '{name}'")
+        found_path = apps.find_app_exe(name)
+        if found_path:
+            import subprocess as _sp
+            try:
+                if found_path.startswith("shell:"):
+                    _sp.Popen(["start", "", found_path], shell=True)
+                else:
+                    _sp.Popen([found_path])
+                app_memory.remember(name, found_path)
+                logger.info(f"Discovered and saved '{name}' → {found_path}")
+                return CommandResult(
+                    True, f"Opened {name}: {found_path}",
+                    True, f"Found {name} and opened it, Sir. Saved for next time."
+                )
+            except Exception as e:
+                logger.warning(f"Discovered exe launch failed: {e}")
+
+        # 4. Saved URL shortcut
         match = quick_urls.fuzzy_lookup(name)
-        if not match:
-            # No URL shortcut either — fall through to full app open flow
-            return self._do_open_app(name)
-        _matched_name, url = match
-        success = browser.open_url(url)
-        search_history.record(url, "url")
-        if success:
-            return CommandResult(True, f"Opened {name}: {url}", True, f"Opening {name}.")
-        return CommandResult(False, f"Couldn't open {url}", True, "Couldn't open that URL.")
+        if match:
+            _matched_name, url = match
+            success = browser.open_url(url)
+            search_history.record(url, "url")
+            if success:
+                return CommandResult(True, f"Opened {name}: {url}", True, f"Opening {name}.")
+
+        # 5. Built-in web service fallback — known services without a saved shortcut
+        web_fallback = _WEB_SERVICE_MAP.get(" ".join(name.lower().split()))
+        if web_fallback:
+            success = browser.open_url(web_fallback)
+            if success:
+                return CommandResult(
+                    True, f"Opened {name} in browser: {web_fallback}",
+                    True, f"No desktop app found for {name}, Sir. Opened the website instead."
+                )
+
+        # 6. Nothing found — ask
+        self._pending_app_learn = name
+        return CommandResult(
+            False, f"Couldn't find '{name}'",
+            True, f"I couldn't find {name} as an app or a saved URL, Sir. What's the path or URL? I'll save it."
+        )
 
     def _do_url_op(self, op: str, name: str = "", value: str = "") -> CommandResult:
         op = op.lower().strip()
@@ -1769,6 +1777,40 @@ def _auto_update_location_after_move(src: str, dst: str) -> None:
 # Each entry: (compiled_regex, action, param_extractor_fn)
 # param_extractor receives the re.Match object and returns a params dict
 _PatternEntry = tuple
+
+# Built-in web fallback — if no desktop app and no saved shortcut found,
+# open the known website for these services automatically
+_WEB_SERVICE_MAP: dict[str, str] = {
+    "chatgpt":        "https://chat.openai.com",
+    "claude":         "https://claude.ai",
+    "gemini":         "https://gemini.google.com",
+    "perplexity":     "https://www.perplexity.ai",
+    "notion":         "https://www.notion.so",
+    "github":         "https://github.com",
+    "gmail":          "https://mail.google.com",
+    "google drive":   "https://drive.google.com",
+    "drive":          "https://drive.google.com",
+    "youtube":        "https://www.youtube.com",
+    "twitter":        "https://twitter.com",
+    "x":              "https://twitter.com",
+    "instagram":      "https://www.instagram.com",
+    "reddit":         "https://www.reddit.com",
+    "linkedin":       "https://www.linkedin.com",
+    "spotify":        "https://open.spotify.com",
+    "figma":          "https://www.figma.com",
+    "vercel":         "https://vercel.com/dashboard",
+    "netlify":        "https://app.netlify.com",
+    "stackoverflow":  "https://stackoverflow.com",
+    "google":         "https://www.google.com",
+    "calendar":       "https://calendar.google.com",
+    "google calendar":"https://calendar.google.com",
+    "meet":           "https://meet.google.com",
+    "google meet":    "https://meet.google.com",
+    "whatsapp":       "https://web.whatsapp.com",
+    "discord":        "https://discord.com/app",
+    "twitch":         "https://www.twitch.tv",
+}
+
 
 def _build_patterns() -> list[_PatternEntry]:
     """Build and compile all local regex patterns at startup."""
