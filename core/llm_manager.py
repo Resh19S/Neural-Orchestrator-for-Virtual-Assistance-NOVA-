@@ -509,20 +509,30 @@ class LLMManager:
             f'  "context_notes": ["string", ...],\n'
             f'  "suggestion": {{"text": "...", "action": "...", "params": {{}}}} or null\n'
             f"}}\n\n"
+            f"VALID ACTIONS (use ONLY these — never invent action names):\n"
+            f"  OPEN_APP            {{\"app\": \"chrome\"}}           open a desktop application\n"
+            f"  OPEN_URL_SHORTCUT   {{\"name\": \"my github\"}}       open a saved URL or website by name\n"
+            f"  OPEN_FOLDER         {{\"path\": \"nova\"}}            open a folder in Explorer\n"
+            f"  OPEN_IN_VSCODE      {{\"path\": \"nova\"}}            open a folder in VS Code\n"
+            f"  SEARCH_GOOGLE       {{\"query\": \"...\"}}            search Google\n"
+            f"  EXECUTE_PROTOCOL    {{\"name\": \"work\"}}            run a saved protocol (work/rest/focus/dev/morning)\n"
+            f"  WORKSPACE_LOAD      {{\"name\": \"dev\"}}             load a saved workspace\n"
+            f"  SET_VOLUME          {{\"level\": 50}}                set system volume\n"
+            f"  RESEARCH            {{\"topic\": \"...\", \"depth\": \"standard\"}}  research a topic\n"
+            f"  ANSWER              needs_response=true, response_text=\"...\"  answer a question\n\n"
             f"Rules:\n"
-            f"- intents: list of action objects in the same format as normal intent parse.\n"
+            f"- intents: list of action objects using ONLY the valid actions above.\n"
             f"  Extract ONLY explicit commands (open X, search X, run X). Ignore greetings and filler.\n"
-            f"- context_notes: short strings capturing meaningful context clues — what the user was doing,\n"
-            f"  what they're switching to, time references, mood signals. Max 3 notes. Empty list if nothing notable.\n"
-            f"  Examples: 'done playing games', 'switching to work session', 'working for 3 hours'\n"
-            f"- suggestion: ONE proactive suggestion NOVA should offer based on context clues.\n"
-            f"  Only suggest if there's a strong signal — e.g. 'switching to work' → suggest work protocol.\n"
-            f"  suggestion.text must be a natural spoken question NOVA will say aloud.\n"
-            f"  suggestion.action must be a valid NOVA action. null if no strong suggestion.\n"
-            f"  Good signals: 'have to work' → suggest work/focus protocol.\n"
-            f"                'done working' → suggest rest protocol.\n"
-            f"                'going to code' → suggest opening VS Code or dev workspace.\n"
-            f"                'for X hours' → suggest focus/timer protocol.\n"
+            f"  Each intent: {{\"action\": \"...\", \"parameters\": {{}}, \"needs_response\": false, \"response_text\": \"\"}}\n"
+            f"- context_notes: short strings capturing meaningful context clues. Max 3. Empty list if nothing notable.\n"
+            f"  Examples: 'done playing games', 'switching to work', 'working for 3 hours'\n"
+            f"- suggestion: ONE proactive suggestion based on context. null if no strong signal.\n"
+            f"  suggestion.action MUST be one of the valid actions above — never invent action names.\n"
+            f"  suggestion.text is a natural spoken question NOVA says aloud.\n"
+            f"  Good signals: 'switching to work/code' → EXECUTE_PROTOCOL name=work\n"
+            f"                'done working/coding'    → EXECUTE_PROTOCOL name=rest\n"
+            f"                'going to code'          → OPEN_IN_VSCODE path=nova (or relevant project)\n"
+            f"                'for X hours'            → EXECUTE_PROTOCOL name=focus\n"
             f"- Return ONLY the JSON. No explanation.\n"
         )
 
@@ -541,6 +551,16 @@ class LLMManager:
                 return None
             if not isinstance(data["intents"], list):
                 return None
+            # Filter out intents with invalid action names — Gemini sometimes invents them
+            data["intents"] = [
+                i for i in data["intents"]
+                if i.get("action") in VALID_ACTIONS
+            ]
+            # Validate suggestion action too
+            sug = data.get("suggestion")
+            if sug and sug.get("action") not in VALID_ACTIONS:
+                logger.debug(f"rich_parse: invalid suggestion action '{sug.get('action')}' — cleared")
+                data["suggestion"] = None
             return data
         except Exception as e:
             logger.debug(f"rich_parse: JSON parse failed — {e}")
