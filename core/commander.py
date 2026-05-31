@@ -96,6 +96,7 @@ class Commander:
         self._pending_memory_edit: Optional[dict] = None
         self._last_research_path: str = ""  # path of most recently completed research file
         self._pending_overwrite_url: Optional[tuple[str, str]] = None  # (name, new_url) awaiting confirm
+        self._pending_app_url_choice: Optional[tuple[str, str]] = None  # (app_name, fallback_url) — yes=open url, no=ask for path
 
     def process(self, command_text: str) -> CommandResult:
         """
@@ -124,6 +125,7 @@ class Commander:
             self._pending_search_result  = None
             self._pending_memory_edit    = None
             self._pending_overwrite_url  = None
+            self._pending_app_url_choice = None
             return CommandResult(True, "Cancelled", True, "Got it, never mind.")
 
         # ── Pending URL overwrite confirmation ───────────────────────────────────
@@ -182,6 +184,38 @@ class Commander:
                     return CommandResult(False, f"Path not found: {path}", True, f"That path doesn't seem to exist. Try again?")
             else:
                 return CommandResult(False, "Couldn't parse path", True, "I didn't quite catch that path. Can you type it like C:/folder/subfolder?")
+
+        # ── Pending app/url choice: user said yes (open URL) or no (give path) ──
+        if self._pending_app_url_choice:
+            app_name, fallback_url = self._pending_app_url_choice
+            self._pending_app_url_choice = None
+            lower = text.lower().strip()
+            yes = any(w in lower for w in ["yes", "yeah", "yep", "sure", "open", "browser", "url", "website"])
+            no  = any(w in lower for w in ["no", "nope", "nah", "path", "local", "exe", "install"])
+            if yes:
+                browser.open_url(fallback_url)
+                app_memory.remember(app_name, f"url:{fallback_url}")
+                return CommandResult(True, f"Opened {app_name} in browser", True,
+                                     f"Opening {app_name} in the browser, Sir. Saved for next time.")
+            elif no:
+                self._pending_app_learn = app_name
+                return CommandResult(True, f"Waiting for path: {app_name}", True,
+                                     f"Sure, what's the full path to the exe? I'll save it.")
+            else:
+                # Treat the response as a path directly
+                self._pending_app_learn = app_name
+                parsed = app_memory.parse_user_exe_path(text)
+                if parsed:
+                    from pathlib import Path as _Path
+                    import subprocess as _sp
+                    if _Path(parsed).exists():
+                        app_memory.remember(app_name, parsed)
+                        _sp.Popen([parsed])
+                        return CommandResult(True, f"Learned + launched: {parsed}", True,
+                                             f"Got it, Sir. Launching {app_name} and saving the path.")
+                self._pending_app_learn = app_name
+                return CommandResult(False, "Didn't catch that", True,
+                                     f"Say 'yes' to open in browser or give me the full path to the exe.")
 
         # ── Pending app learning: user is responding with an exe path ────────
         if self._pending_app_learn:
@@ -1443,11 +1477,14 @@ class Commander:
                     True, f"No desktop app found for {name}, Sir. Opened the website instead."
                 )
 
-        # 6. Nothing found — ask
-        self._pending_app_learn = name
+        # 6. Nothing found — offer browser search as fallback, or ask for path
+        # Check if there's a plausible website for this name
+        guessed_url = f"https://www.{name.lower().replace(' ', '')}.com"
+        self._pending_app_url_choice = (name, guessed_url)
         return CommandResult(
             False, f"Couldn't find '{name}'",
-            True, f"I couldn't find {name} as an app or a saved URL, Sir. What's the path or URL? I'll save it."
+            True, f"I couldn't find {name} as an installed app, Sir. "
+                  f"Want me to open {name}.com in the browser, or do you have a local path?"
         )
 
     def _do_url_op(self, op: str, name: str = "", value: str = "") -> CommandResult:
