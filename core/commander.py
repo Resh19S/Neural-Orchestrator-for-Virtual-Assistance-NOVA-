@@ -1381,11 +1381,16 @@ class Commander:
         if not name:
             return CommandResult(False, "No URL name", True, "Which saved URL should I open?")
 
-        # 1. Learned app path (previously saved via discovery or user input)
+        # 1. Learned path (previously saved — app exe, shell: URI, or url:)
         learned_path = app_memory.lookup(name)
         if learned_path:
             from pathlib import Path as _Path
             import subprocess as _sp
+            if learned_path.startswith("url:"):
+                # Saved as a web URL from a previous web-fallback resolution
+                url = learned_path[4:]
+                browser.open_url(url)
+                return CommandResult(True, f"Opened {name}: {url}", True, f"Opening {name}.")
             if learned_path.startswith("shell:"):
                 _sp.Popen(["start", "", learned_path], shell=True)
                 return CommandResult(True, f"Opened app: {name}", True, f"{name.capitalize()} opened.")
@@ -1431,6 +1436,8 @@ class Commander:
         if web_fallback:
             success = browser.open_url(web_fallback)
             if success:
+                # Save as a URL-type entry so next call skips the search entirely
+                app_memory.remember(name, f"url:{web_fallback}")
                 return CommandResult(
                     True, f"Opened {name} in browser: {web_fallback}",
                     True, f"No desktop app found for {name}, Sir. Opened the website instead."
