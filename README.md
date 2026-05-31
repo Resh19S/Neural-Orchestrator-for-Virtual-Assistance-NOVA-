@@ -220,6 +220,30 @@ The model warms up in a background thread at startup — first command is never 
 
 ---
 
+### Smart App & URL Resolution
+
+NOVA knows how you access every service — desktop app or browser — and remembers it permanently after the first lookup.
+
+```
+"open claude"    → desktop app (Store app, shell: URI)
+"open chatgpt"   → desktop app if installed, otherwise chat.openai.com
+"open notion"    → no app found → opens notion.com → saved for next time
+"open X" (new)   → filesystem search → found → saved → instant next time
+"open X" (unknown) → "Want me to open X.com, or do you have a local path?"
+```
+
+**Resolution order (first match wins):**
+1. `learned_apps.json` — previously saved (exe path, Store app URI, or URL)
+2. App whitelist — known apps with hardcoded paths
+3. Filesystem search — scans Program Files, AppData, Start Menu, Store apps
+4. Saved URL shortcuts — `quick_urls.json`
+5. Built-in web map — 30 known services (Notion, Figma, Spotify, Discord etc)
+6. Two-option ask — browser or local path, both saved on confirm
+
+After the first resolution, every subsequent `"open X"` is instant — NOVA never re-derives how you access something it already knows.
+
+---
+
 ### Multi-Step Agentic Planning
 
 For goals where steps depend on each other's output, NOVA decomposes them into an ordered execution plan:

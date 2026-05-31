@@ -425,6 +425,70 @@ Gemini answered from what was on screen, not from training knowledge. Pipeline m
 
 ---
 
+## Smart App/URL Resolver — Current State (`system_control/apps.py` + `core/commander.py`)
+
+Unified resolution chain for all `"open X"` commands. Priority order:
+
+```
+1. learned_apps.json          — previously saved path (exe, shell: URI, or url:)
+2. APP_REGISTRY whitelist     — known apps (Claude, ChatGPT, Opera, Discord, Steam etc)
+3. find_app_exe()             — filesystem search (Program Files, AppData, Start Menu)
+                                + Store app fallback via Get-StartApps (PowerShell)
+4. quick_urls.json            — saved URL shortcuts
+5. _WEB_SERVICE_MAP           — 30 built-in web fallbacks (notion, figma, spotify etc)
+6. Two-option ask             — "Want me to open X.com, or do you have a local path?"
+```
+
+**Learning behaviour:**
+- Desktop app found via filesystem → saved to `learned_apps.json` as exe path
+- Store app found via Get-StartApps → saved as `shell:AppsFolderAppID`
+- Web fallback used → saved as `url:https://...`
+- User provides path → saved and opened immediately
+- All saved entries → instant on next call, no search
+
+**Key insight:** NOVA knows *how* you access each service — app or browser. `"open claude"` opens the desktop app. `"open chatgpt"` (no app installed) opens chat.openai.com. Never re-derives after first resolution.
+
+**APP_REGISTRY additions:** Claude (Store), ChatGPT (Store), Opera, Opera GX
+**Bugs fixed:**
+- `"open claude"` → opened claude.ai URL instead of desktop app (URL shortcut fired before app check)
+- All browser focus calls hardcoded to Chrome — now tries Chrome → Opera → Edge → Firefox → Brave
+- `"open my github profile"` → opened github.com instead of github.com/Resh19S (3 root causes in fuzzy lookup, regex extraction, and fuzzy matcher anchors — all fixed)
+
+---
+
+## Bugs Fixed (all sessions)
+- "search it" → searched literal "it" (fixed `_SUBJECT_IT_PATTERN` in preprocessor)
+- `NameError: stripped` in `_do_open_in_vscode`
+- Research confirmation loop (removed `_pending_research`, fires directly)
+- HUD opened too large on startup (1500ms `_initializing` guard + `_expand()` check)
+- HUD dynamic sizing: `ScrollableMessage` emits `content_height_changed`, window grows/shrinks live
+- `_msg_old` overlapping `_msg_new` (converted to plain `QLabel` with elide, fixed height 18px)
+- After collapse+reopen, chat restored to wrong height (`_last_content_h` persists across collapse)
+- `_pending_memory_edit` collision (warns before overwriting)
+- Silent URL overwrite (added `_pending_overwrite_url` confirm flow)
+- Duplicate protocol steps (`add_protocol_step` dedup check)
+- "run work protocol" took 3-5s (regex only matched `run protocol X`, not `run X protocol`)
+- Ollama timeout too short for cold CPU load (bumped to `max(config.timeout, 25.0)`)
+- Settings panel squished (SETTINGS_H bumped to 460px)
+- Ravenfield exe path wrong in config.yaml (corrected to `C:/games/Ravenfield/ravenfield.exe`)
+- `"whats on my screen"` → ANSWER instead of READ_SCREEN (Whisper drops apostrophes, fixed `what(?:'?s|\s+is)`)
+- `"forget the opera preference"` → no match (fuzzy token matching in `forget_by_content`)
+- `"list all memories"` regex miss (expanded SESSION_MEMORY list patterns)
+- `"from now on always..."` → PERSONALITY_CHANGE instead of SESSION_MEMORY (added explicit save pattern before PC)
+- `"show all memories"` → MINIMIZE_ALL collision (tightened MINIMIZE_ALL to require "windows" after "show all")
+- `sentence_transformers` missing in NOVA venv (was only in system Python, now installed in venv)
+- Activity monitor `enabled` always `False` at startup (read from HUDBridge not NOVAHud — now reads hud_prefs.json)
+- Activity monitor DND ignored at startup (same race condition — fixed same way)
+- Tier 2 vision called repeatedly on same window (cooldown set after Tier 2 instead of before — fixed)
+- VS Code truncated title bypassed cooldown (`…` suffix made slug different every tick — now normalised)
+- BBC Sport articles not detected (article title had no keywords — URL domain fallback via UIAutomation added)
+- DND ON yet suggestion fired (hud_prefs.json `dnd:true` not reaching activity_monitor at init — fixed)
+- `"open my github profile"` → opened wrong URL (3 root causes: fuzzy matcher action, regex extraction, fuzzy_lookup scoring — all fixed)
+- All browser focus calls hardcoded to `"Chrome"` — now tries Chrome → Opera → Edge → Firefox → Brave
+- `"open claude"` → opened URL instead of desktop app (URL shortcut fired before app registry check — fixed by unified resolver)
+
+---
+
 ## Next: Planned / In Progress
 - **Sequence pattern learning (Phase B)** — NOVA learns co-occurrence habits, suggests proactively
 - **Terminal execution (Phase A)** — run commands in Windows Terminal, read output back
