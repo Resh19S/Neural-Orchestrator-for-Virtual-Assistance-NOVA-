@@ -417,17 +417,9 @@ class Commander:
                 return self._do_research(text)
             # "auto" — fall through to normal routing
 
-            # Conversational follow-up shortcut: saves one API call when the user
-            # is clearly continuing a conversation (no command verb, last turn was ANSWER).
-            # Only fires when: no conjunction, local patterns found nothing.
-            if not has_conjunction and _is_conversational_followup(text, self.context):
-                logger.debug(f"Conversational follow-up — skipping intent parse")
-                context_str = self.context.get_context_string()
-                response = self.llm.generate_response(text, context_str)
-                return CommandResult(True, f"Answer: {response}", True, response)
-
-            # Rich parse — fires for long conversational inputs that mix context + commands.
-            # Extracts actions, saves context notes, and surfaces a proactive suggestion.
+            # Rich parse — fires BEFORE conversational follow-up check.
+            # Long conversational inputs with transitional markers must be parsed
+            # for actions even when the previous turn was ANSWER.
             if _is_rich_command(text):
                 logger.debug(f"Rich parse triggered for: '{text[:60]}'")
                 context_str = self.context.get_context_string()
@@ -436,7 +428,16 @@ class Commander:
                     result = self._handle_rich_parse(rich, text)
                     if result is not None:
                         return result
-                    # None = nothing actionable, fall through to get_intents
+                    # None = nothing actionable, fall through
+
+            # Conversational follow-up shortcut: saves one API call when the user
+            # is clearly continuing a conversation (no command verb, last turn was ANSWER).
+            # Only fires when: no conjunction, local patterns found nothing, NOT a rich command.
+            if not has_conjunction and _is_conversational_followup(text, self.context):
+                logger.debug(f"Conversational follow-up — skipping intent parse")
+                context_str = self.context.get_context_string()
+                response = self.llm.generate_response(text, context_str)
+                return CommandResult(True, f"Answer: {response}", True, response)
 
             logger.debug(f"No local match for: '{text}', sending to LLM")
             context_str = self.context.get_context_string()
