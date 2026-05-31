@@ -136,7 +136,8 @@
 | Feature | Command / Trigger | Output |
 |---|---|---|
 | Context graph | Auto — triggered by opening folders, running protocols, starting research | Tracks active project focus, current mode, pending threads — injected into LLM |
-| Intent extraction | Auto — fires when command contains a noise preamble | Strips `"I'll be working on Nova today,"` prefix, saves it as context, routes clean command |
+| Intent extraction | Auto — fires when command contains a short noise preamble | Strips `"I'll be working on Nova today,"` prefix, saves it as context, routes clean command |
+| Rich parse | Auto — fires on long conversational inputs (>50 chars) with transitional markers | Gemini extracts intents + context notes + proactive suggestion from natural speech |
 | Pronoun resolution | `"open it"` / `"search that"` / `"research on it"` | Resolves to last opened path or last discussed subject automatically |
 | Auto location update | `"just a heads up I moved internship to desktop, open it"` | Updates learned_locations.json and opens from new path in one command |
 

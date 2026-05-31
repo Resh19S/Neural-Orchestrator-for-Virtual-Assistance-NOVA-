@@ -489,6 +489,69 @@ Unified resolution chain for all `"open X"` commands. Priority order:
 
 ---
 
+## Rich Parse — Current State (`core/llm_manager.py` + `core/commander.py`)
+
+Handles fully conversational commands that mix greetings, context, and actions.
+
+**Trigger:** `_is_rich_command()` — input >50 chars AND contains transitional markers:
+- `"done playing/working/watching"`, `"switching to"`, `"have to work/code"`
+- `"for the next X hours"`, `"mind opening"`, `"going to code/work"`
+- AND at least one command verb (`open`, `run`, `search`, `launch` etc)
+
+**Pipeline:**
+```
+rich_parse() → Gemini returns:
+  intents:       [structured action dicts] → dispatched immediately
+  context_notes: ["done playing games", "switching to work"] → session_memory async
+  suggestion:    {"text": "Should I run work protocol?", "action": "EXECUTE_PROTOCOL"}
+                 → pending yes/no (_pending_rich_suggestion)
+```
+
+**Ordering fix:** Rich parse runs BEFORE conversational follow-up check — previously follow-up intercepted long sentences when last turn was ANSWER.
+
+**Bugs fixed:**
+- `"nova,im done..."` — `nova[\s,]+` prefix pattern now strips all variants (no space after comma)
+- Rich parse returning `None` (nothing actionable) → falls through to `get_intents()` correctly
+
+---
+
+## Bugs Fixed (all sessions)
+- "search it" → searched literal "it" (fixed `_SUBJECT_IT_PATTERN` in preprocessor)
+- `NameError: stripped` in `_do_open_in_vscode`
+- Research confirmation loop (removed `_pending_research`, fires directly)
+- HUD opened too large on startup (1500ms `_initializing` guard + `_expand()` check)
+- HUD dynamic sizing: `ScrollableMessage` emits `content_height_changed`, window grows/shrinks live
+- `_msg_old` overlapping `_msg_new` (converted to plain `QLabel` with elide, fixed height 18px)
+- After collapse+reopen, chat restored to wrong height (`_last_content_h` persists across collapse)
+- `_pending_memory_edit` collision (warns before overwriting)
+- Silent URL overwrite (added `_pending_overwrite_url` confirm flow)
+- Duplicate protocol steps (`add_protocol_step` dedup check)
+- "run work protocol" took 3-5s (regex only matched `run protocol X`, not `run X protocol`)
+- Ollama timeout too short for cold CPU load (bumped to `max(config.timeout, 25.0)`)
+- Settings panel squished (SETTINGS_H bumped to 460px)
+- Ravenfield exe path wrong in config.yaml (corrected to `C:/games/Ravenfield/ravenfield.exe`)
+- `"whats on my screen"` → ANSWER instead of READ_SCREEN (Whisper drops apostrophes, fixed `what(?:'?s|\s+is)`)
+- `"forget the opera preference"` → no match (fuzzy token matching in `forget_by_content`)
+- `"list all memories"` regex miss (expanded SESSION_MEMORY list patterns)
+- `"from now on always..."` → PERSONALITY_CHANGE instead of SESSION_MEMORY (added explicit save pattern before PC)
+- `"show all memories"` → MINIMIZE_ALL collision (tightened MINIMIZE_ALL to require "windows" after "show all")
+- `sentence_transformers` missing in NOVA venv (was only in system Python, now installed in venv)
+- Activity monitor `enabled` always `False` at startup (read from HUDBridge not NOVAHud — now reads hud_prefs.json)
+- Activity monitor DND ignored at startup (same race condition — fixed same way)
+- Tier 2 vision called repeatedly on same window (cooldown set after Tier 2 instead of before — fixed)
+- VS Code truncated title bypassed cooldown (`…` suffix made slug different every tick — now normalised)
+- BBC Sport articles not detected (article title had no keywords — URL domain fallback via UIAutomation added)
+- DND ON yet suggestion fired (hud_prefs.json `dnd:true` not reaching activity_monitor at init — fixed)
+- `"open my github profile"` → opened wrong URL (3 root causes: fuzzy matcher action, regex extraction, fuzzy_lookup scoring — all fixed)
+- All browser focus calls hardcoded to `"Chrome"` — now tries Chrome → Opera → Edge → Firefox → Brave
+- `"open claude"` → opened URL instead of desktop app (URL shortcut fired before app registry check — fixed by unified resolver)
+- `"open game folder"` took 89 seconds — `_find_in` had no depth limit, now has Stage 1 direct drive root check (<1ms for `C:\game`)
+- READ_NEWS read page too early — worldmonitor.app JS-heavy, wait bumped 4s → 8s + browser focus before capture
+- `"nova,im done..."` prefix not stripped — `nova[\s,]+` now handles all no-space variants
+- Rich parse intercepted by conversational follow-up when last turn was ANSWER — ordering fixed, rich parse runs first
+
+---
+
 ## Next: Planned / In Progress
 - **Sequence pattern learning (Phase B)** — NOVA learns co-occurrence habits, suggests proactively
 - **Terminal execution (Phase A)** — run commands in Windows Terminal, read output back

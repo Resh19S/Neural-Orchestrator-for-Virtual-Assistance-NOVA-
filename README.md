@@ -260,18 +260,40 @@ Up to 6 dependent steps. Each step's output feeds the next. Vision steps automat
 
 ---
 
-## Compound Command Handling
+## Natural Language Command Handling
 
-NOVA handles natural compound speech:
+NOVA handles the full spectrum from terse commands to fully conversational speech.
 
+**Simple:**
 ```
-"I'll be working on Nova today, run work protocol and open nova folder"
-  → context extracted + saved
-  → "run work protocol and open nova folder" routed
-  → multi-intent: [EXECUTE_PROTOCOL, OPEN_FOLDER] — both fire
+"open chrome"  →  OPEN_APP, instant, no LLM
 ```
 
-The `and` conjunction triggers Gemini multi-intent parsing, returning a JSON array of actions. Independent actions fire in sequence. Dependent ones become a PLAN.
+**Compound:**
+```
+"open chrome and discord and set volume to 50"
+  → Gemini multi-intent → [OPEN_APP, OPEN_APP, SET_VOLUME] — all fire
+```
+
+**Preamble + command (Intent Extractor):**
+```
+"I'll be working on Nova today, open nova in vscode"
+  → context "working on Nova today" saved to session memory
+  → "open nova in vscode" routed cleanly through regex layer
+```
+
+**Fully conversational (Rich Parse):**
+```
+"wake up nova, done playing games, mind opening my github so i can review commits"
+  → rich_parse() — Gemini reads the full sentence
+  → intents:       [OPEN_URL_SHORTCUT "my github"] — executed
+  → context_notes: ["done playing games"] — saved to session memory
+  → suggestion:    "Should I run the work protocol, Sir?" — pending yes/no
+
+"yes"  →  EXECUTE_PROTOCOL work fires
+```
+
+Rich parse triggers on long conversational inputs (>50 chars) containing transitional markers (`"done playing"`, `"switching to work"`, `"have to code"`, `"for the next X hours"` etc). Every differently-phrased variant works — NOVA reads intent semantically, not by pattern.
 
 ---
 
@@ -358,7 +380,7 @@ Honest limitations:
 - **No terminal execution** — NOVA can open a terminal but can't run commands and read output back. Phase A on the roadmap.
 - **No Gmail/Calendar** — Phase E on the roadmap.
 - **GPU inference (local LLM)** — RX 6500M (RDNA2) not supported by Ollama ROCm on Windows yet. Waiting on Vulkan backend.
-- **Combination noise clauses** — Multiple structured side-effects in a single preamble are partially handled; complex multi-clause sentences may only process the first.
+- **Multiple structured side-effects in one preamble** — `"I moved X, I prefer Y, open Z"` — only the first side-effect is dispatched from the preamble. Rich parse handles multiple *intents* but context notes are saved as text not re-dispatched.
 
 ---
 
