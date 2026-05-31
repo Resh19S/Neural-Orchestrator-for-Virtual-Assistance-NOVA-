@@ -360,28 +360,40 @@ def find_folder(name: str) -> Optional[Path]:
     # Strip trailing "folder" word if Gemini included it
     name_lower = re.sub(r'\s+folder$', '', name_lower).strip()
 
-    # Check known project roots first — fast, targeted, avoids full-drive scan
+    # Stage 1: Direct drive root check — catches C:\game, D:\game instantly (<1ms)
+    import string
+    for drive in string.ascii_uppercase:
+        candidate = Path(f"{drive}:/{name_lower}")
+        if candidate.exists() and candidate.is_dir():
+            return candidate
+
+    # Stage 2: Known project/user roots — fast, targeted (depth 3 max)
     _project_roots = [
         Path.home() / "projects",
         Path("C:/projects"),
         Path.home() / "Documents",
         Path.home() / "Desktop",
+        Path.home() / "Downloads",
         Path.home() / "dev",
         Path.home() / "code",
         Path.home() / "repos",
         Path.home() / "workspace",
+        Path("C:/games"),
+        Path("C:/game"),
+        Path("D:/projects"),
+        Path("D:/games"),
     ]
     for root in _project_roots:
         if root.exists():
-            result = _find_in(name_lower, root)
+            result = _find_in(name_lower, root, max_depth=3)
             if result:
                 return result
 
+    # Stage 3: Broader home + C:\ scan with strict depth limits
     search_roots = [
         (Path.home(), 3),
         (Path("C:/"), 2),
     ]
-
     for root, max_depth in search_roots:
         try:
             for folder in _walk_dirs(root, max_depth):
@@ -393,15 +405,17 @@ def find_folder(name: str) -> Optional[Path]:
     return None
 
 
-def _find_in(name_lower: str, root: Path) -> Optional[Path]:
+def _find_in(name_lower: str, root: Path, max_depth: int = 5) -> Optional[Path]:
     """Recursively search root for a directory named name_lower (case-insensitive)."""
+    if max_depth <= 0:
+        return None
     try:
         for entry in root.iterdir():
             if not entry.is_dir():
                 continue
             if entry.name.lower() == name_lower:
                 return entry
-            result = _find_in(name_lower, entry)
+            result = _find_in(name_lower, entry, max_depth - 1)
             if result:
                 return result
     except PermissionError:
