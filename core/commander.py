@@ -402,6 +402,17 @@ class Commander:
             fuzzy = self._intent_matcher.match(text)
             if fuzzy is not None:
                 local_intent = _resolve_fuzzy_params(fuzzy, text, self._patterns)
+                # Sanity check: if resolved param value is suspiciously long (>40 chars)
+                # it means the whole sentence was passed as a name/query — the fuzzy
+                # matcher matched on a fragment but extracted the full text. Discard
+                # and let rich parse or LLM handle it properly.
+                if local_intent is not None:
+                    params = local_intent.get("parameters", {})
+                    for v in params.values():
+                        if isinstance(v, str) and len(v) > 40:
+                            logger.debug(f"Fuzzy match discarded — param too long ({len(v)} chars), likely full sentence")
+                            local_intent = None
+                            break
 
         # 2. No local match — decide which Gemini path to take.
         if local_intent is None:
@@ -1527,6 +1538,12 @@ class Commander:
         """
         if not name:
             return CommandResult(False, "No URL name", True, "Which saved URL should I open?")
+
+        # Guard: if name is a full sentence, it was misrouted — reject immediately
+        if len(name) > 60:
+            logger.warning(f"_do_open_url_shortcut: name too long ({len(name)} chars) — likely misrouted full sentence")
+            return CommandResult(False, f"Couldn't parse app/URL from: '{name[:40]}...'",
+                                 True, "I didn't quite catch what to open, Sir. Could you be more specific?")
 
         # 1. Learned path (previously saved — app exe, shell: URI, or url:)
         learned_path = app_memory.lookup(name)
