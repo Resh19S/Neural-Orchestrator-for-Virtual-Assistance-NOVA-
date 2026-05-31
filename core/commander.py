@@ -1567,7 +1567,19 @@ class Commander:
         if apps.open_app(name):
             return CommandResult(True, f"Opened {name}", True, f"{name.capitalize()} opened.")
 
-        # 3. Filesystem search — discovers desktop/store apps not in whitelist
+        # 3. Saved URL shortcut — check BEFORE filesystem search.
+        #    "my github", "dev server", "localhost" are URLs not apps.
+        #    Filesystem search is slow; URL lookup is instant.
+        match = quick_urls.fuzzy_lookup(name)
+        if match:
+            _matched_name, url = match
+            success = browser.open_url(url)
+            search_history.record(url, "url")
+            if success:
+                return CommandResult(True, f"Opened {name}: {url}", True, f"Opening {name}.")
+
+        # 4. Filesystem search — discovers desktop/store apps not in whitelist.
+        #    Only runs after URL lookup fails, so "my github" never reaches here.
         logger.info(f"Searching filesystem for app: '{name}'")
         found_path = apps.find_app_exe(name)
         if found_path:
@@ -1585,15 +1597,6 @@ class Commander:
                 )
             except Exception as e:
                 logger.warning(f"Discovered exe launch failed: {e}")
-
-        # 4. Saved URL shortcut
-        match = quick_urls.fuzzy_lookup(name)
-        if match:
-            _matched_name, url = match
-            success = browser.open_url(url)
-            search_history.record(url, "url")
-            if success:
-                return CommandResult(True, f"Opened {name}: {url}", True, f"Opening {name}.")
 
         # 5. Built-in web service fallback — known services without a saved shortcut
         web_fallback = _WEB_SERVICE_MAP.get(" ".join(name.lower().split()))
