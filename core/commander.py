@@ -386,37 +386,49 @@ class Commander:
                 return CommandResult(success, msg, True, msg)
             return CommandResult(False, "No recent answer to copy", True, "I haven't answered anything yet.")
 
-        # 1. Local patterns — only for single-action commands.
-        # Compound "and" commands always go to Gemini so it can return multiple intents.
+        # ── Stage 0: Rich parse — runs FIRST for long conversational inputs.
+        # Bypasses regex and fuzzy entirely. These layers are designed for short
+        # commands and will misfire on loose natural sentences.
+        # Condition: >40 chars AND contains transitional/contextual markers.
+        # Short/clean commands (open chrome, search X, run protocol) never match.
         has_conjunction = bool(re.search(r'\band\b', text, re.IGNORECASE))
 
+        if _is_rich_command(text):
+            logger.debug(f"Rich parse triggered: '{text[:60]}'")
+            context_str = self.context.get_context_string()
+            rich = self.llm.rich_parse(text, context_str)
+            if rich:
+                result = self._handle_rich_parse(rich, text)
+                if result is not None:
+                    return result
+            # rich_parse returned nothing actionable — fall through to normal routing
+
+        # ── Stage 1: Local regex patterns — fast, zero API cost.
+        # Only for single-action commands. Compound "and" commands go to Gemini.
         local_intent = None
         if not has_conjunction:
             local_intent = _try_local_match(text, self._patterns)
             if local_intent is not None and local_intent.get("action") == "ANSWER":
-                local_intent = None  # let LLM fill the actual answer via two-pass get_intents()
+                local_intent = None  # let LLM fill via two-pass get_intents()
 
-        # 1b. Fuzzy embedding match — fires when regex found nothing.
-        #     Handles typos, synonyms, missing apostrophes, alternate phrasing.
+        # ── Stage 1b: Fuzzy embedding match — typos, synonyms, missing apostrophes.
+        # Skips inputs >60 chars (handled by rich parse above).
         if local_intent is None and not has_conjunction:
             fuzzy = self._intent_matcher.match(text)
             if fuzzy is not None:
                 local_intent = _resolve_fuzzy_params(fuzzy, text, self._patterns)
-                # Sanity check: if resolved param value is suspiciously long (>40 chars)
-                # it means the whole sentence was passed as a name/query — the fuzzy
-                # matcher matched on a fragment but extracted the full text. Discard
-                # and let rich parse or LLM handle it properly.
+                # Safety: if any param is >40 chars it's a full sentence — discard
                 if local_intent is not None:
                     params = local_intent.get("parameters", {})
                     for v in params.values():
                         if isinstance(v, str) and len(v) > 40:
-                            logger.debug(f"Fuzzy match discarded — param too long ({len(v)} chars), likely full sentence")
+                            logger.debug(f"Fuzzy discarded — param too long ({len(v)} chars)")
                             local_intent = None
                             break
 
-        # 2. No local match — decide which Gemini path to take.
+        # ── Stage 2: LLM fallback — no local match found.
         if local_intent is None:
-            # ── Forced mode override (set via HUD settings tab) ──────────────
+            # Forced mode override (HUD settings)
             forced = (self._hud.forced_mode if self._hud else "auto")
             if forced == "convo":
                 context_str = self.context.get_context_string()
@@ -426,24 +438,9 @@ class Commander:
                 return self._do_search_google(text)
             elif forced == "research":
                 return self._do_research(text)
-            # "auto" — fall through to normal routing
 
-            # Rich parse — fires BEFORE conversational follow-up check.
-            # Long conversational inputs with transitional markers must be parsed
-            # for actions even when the previous turn was ANSWER.
-            if _is_rich_command(text):
-                logger.debug(f"Rich parse triggered for: '{text[:60]}'")
-                context_str = self.context.get_context_string()
-                rich = self.llm.rich_parse(text, context_str)
-                if rich:
-                    result = self._handle_rich_parse(rich, text)
-                    if result is not None:
-                        return result
-                    # None = nothing actionable, fall through
-
-            # Conversational follow-up shortcut: saves one API call when the user
-            # is clearly continuing a conversation (no command verb, last turn was ANSWER).
-            # Only fires when: no conjunction, local patterns found nothing, NOT a rich command.
+            # Conversational follow-up shortcut — saves one API call.
+            # Only fires for short follow-ups when last turn was ANSWER.
             if not has_conjunction and _is_conversational_followup(text, self.context):
                 logger.debug(f"Conversational follow-up — skipping intent parse")
                 context_str = self.context.get_context_string()
