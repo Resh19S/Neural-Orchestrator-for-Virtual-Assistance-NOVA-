@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 from typing import Optional
 
+from nova_linux.browser.goal_risk import assess_goal
 from nova_linux.types import Action, Decision, Risk
 
 SAFE_ACTIONS = frozenset({
@@ -47,6 +48,10 @@ def assess(action: Action, home: Optional[Path] = None) -> Decision:
 
     if name in SAFE_ACTIONS:
         return Decision(Risk.SAFE)
+    if name == "browser_task":
+        flag = action.params.get("risky")
+        reason = flag if isinstance(flag, str) else ("the planner marked this goal as risky" if flag else "")
+        return assess_goal(str(action.params.get("goal", "")), reason)
     if name in GUARDED_ACTIONS:
         return Decision(Risk.SAFE, "close-guard checks for unsaved work", guard=True)
     if name not in PATH_ACTIONS:
