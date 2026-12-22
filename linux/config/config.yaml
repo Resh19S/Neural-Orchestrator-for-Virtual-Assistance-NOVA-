@@ -1,0 +1,75 @@
+context:
+  max_history: 10
+custom_apps: {}
+file_manager:
+  forbidden_paths:
+  - /etc
+  - /usr
+  - /boot
+  - /var
+  - /proc
+  - /sys
+  - /dev
+  - /root
+  - /bin
+  - /sbin
+  - /lib
+  - /lib64
+  - /opt
+  - /mnt/windows/Windows
+  - /mnt/windows/Program Files
+  - /mnt/windows/Program Files (x86)
+  - /mnt/windows/ProgramData
+  extra_roots:
+  - /mnt/windows
+llm:
+  backend: local
+  local_url: http://127.0.0.1:8090
+  local_model: qwen3.5-4b
+  vision: true
+  cloud_fallback: true
+  cloud_daily_cap: 40
+  model: gemini-3.5-flash
+  max_retries: 1
+  retry_delay: 2.0
+  timeout: 60.0
+logging:
+  level: DEBUG
+  log_file: data/logs/nova.log
+  log_to_file: true
+speech:
+  continuous_timeout: 8
+  conversation_mode: continuous
+  device: null
+  initial_prompt: Open chrome. Search for python. Set volume to 50. Take a screenshot.
+    Create folder on desktop.
+  language: en
+  model_size: large-v3-turbo
+  silence_duration: 2.0
+  silence_threshold: 800
+tts:
+  rate: 230
+  voice_index: 0
+  volume: 1.0
+user_profile:
+  name: Reshal
+  personality: 'JARVIS-style: intelligent, witty, confident, occasionally dry. Address
+    the user as ''Sir'' — always, in every response. Speak like a knowledgeable personal
+    assistant who respects the user''s time. Give context and insight beyond the literal
+    answer. Natural and conversational — not robotic. No excessive politeness, but
+    never cold either. When greeted, respond with something brief and purposeful —
+    not a generic welcome.'
+  preferences:
+  - Prefer concise answers — no long explanations unless asked
+  - Use technical language, I understand programming and computers
+  - When opening apps or files, confirm the action briefly
+  - from now on always open nova files automatically
+  role: software developer
+  title: Sir
+wake_word:
+  clap_threshold: 1000
+  keyword: nova
+  max_clap_gap: 1.2
+  min_clap_gap: 0.15
+  mode: clap
+  model_path: null

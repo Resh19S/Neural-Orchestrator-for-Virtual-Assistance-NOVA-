@@ -467,3 +467,19 @@ User: "which of my projects haven't been touched in a month?"
 **When to do it:** After Phase D (parallel tasks) — the tool loop and task runner share similar concurrency concerns.
 
 **Unlocks:** Any "NOVA can't do X because it can't see Y" problem becomes "register a tool for Y" — one file change.
+
+## Phase L — Linux Port *(in progress, branch `nova-linux-browser`)*
+
+Move NOVA to Fedora Linux (GNOME, Wayland) with a fully local brain, so it costs nothing to run. Full design and test results: `linux/DESIGN.md`.
+
+| Step | Status |
+|---|---|
+| Local brain: Qwen3.5 4B on the RX 6500 via llama.cpp Vulkan, with vision | Done |
+| Port the Windows brain (commander, memory, protocols, workspaces, research) | Done — routing 55/55, live 34/36 |
+| Desktop control via computer-use-linux | Set up; final checks need one log out/in |
+| Browser goals via browser-use, risky goals confirmed twice | Logic written, not run against a real browser yet |
+| Floating pill (PyQt under XWayland, GNOME Shell extension as fallback) | Next |
+| Game mode: brain moves to the Vega iGPU while a game uses the RX 6500 | Proposed |
+| Voice: whisper.cpp on the Vega, Silero VAD, openWakeWord, Piper, barge-in | Planned |
+
+**Complexity:** 🟡 Medium — most work is swapping OS calls; the hard parts are the overlay on Wayland and sharing one 4 GB GPU.

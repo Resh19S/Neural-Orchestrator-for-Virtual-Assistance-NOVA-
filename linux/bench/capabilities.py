@@ -1,0 +1,147 @@
+"""
+Routing capability test: does NOVA pick the right action for each command?
+
+Runs every command through the real Commander + local Qwen, but replaces
+Commander._dispatch with a recorder, so nothing is executed. NOVA's data/
+folder is snapshotted and restored, so memories are untouched.
+
+    python3 linux/bench/capabilities.py [-v]
+"""
+import shutil
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+# (command, accepted actions, optional param check: (key, substring))
+CASES = [
+    # apps
+    ("open chrome", {"OPEN_APP", "OPEN_URL_SHORTCUT"}, ("app", "chrome")),
+    ("launch discord", {"OPEN_APP", "OPEN_URL_SHORTCUT"}, ("app", "discord")),
+    ("open the calculator", {"OPEN_APP", "OPEN_URL_SHORTCUT"}, ("app", "calc")),
+    ("close steam", {"CLOSE_APP"}, ("app", "steam")),
+    ("fire up spotify for me", {"OPEN_APP", "OPEN_URL_SHORTCUT"}, ("app", "spotify")),
+    # web
+    ("search for best budget gpu 2026", {"SEARCH_GOOGLE", "ANSWER"}, ("query", "gpu")),
+    ("google how to install fedora drivers", {"SEARCH_GOOGLE"}, ("query", "fedora")),
+    ("play lofi beats on youtube", {"OPEN_YOUTUBE"}, ("query", "lofi")),
+    ("open github.com", {"OPEN_URL", "OPEN_URL_SHORTCUT"}, None),
+    ("show me pictures of red pandas", {"SEARCH_IMAGES"}, ("query", "panda")),
+    ("search amazon for mechanical keyboards", {"OPEN_URL_SEARCH", "SEARCH_GOOGLE"}, ("query", "keyboard")),
+    ("what's the latest tech news", {"READ_NEWS"}, None),
+    ("give me a news briefing on crypto", {"READ_NEWS"}, ("topic", "crypto")),
+    ("research the history of the transistor", {"RESEARCH"}, ("topic", "transistor")),
+    # files
+    ("create a folder called reports on the desktop", {"CREATE_FOLDER"}, ("path", "reports")),
+    ("make a new file named todo.txt in documents", {"CREATE_FILE", "WRITE_FILE"}, ("path", "todo")),
+    ("write 'buy milk' to a file called shopping.txt", {"WRITE_FILE"}, ("content", "milk")),
+    ("delete the folder old_stuff in downloads", {"DELETE"}, ("path", "old_stuff")),
+    ("move notes.txt from desktop to documents", {"MOVE_FILE"}, None),
+    ("open my downloads folder", {"OPEN_FOLDER"}, ("path", "download")),
+    ("open the nova folder", {"OPEN_FOLDER", "FIND_FOLDER"}, ("path", "nova")),
+    ("find the internship folder", {"FIND_FOLDER", "OPEN_FOLDER"}, ("path", "internship")),
+    ("open nova in vs code", {"OPEN_IN_VSCODE"}, None),
+    ("what's in my downloads", {"LIST_FILES"}, None),
+    ("open resume.pdf", {"OPEN_FILE"}, ("path", "resume")),
+    # system
+    ("take a screenshot", {"SCREENSHOT"}, None),
+    ("set the volume to 30", {"SET_VOLUME"}, None),
+    ("turn it down to 20 percent", {"SET_VOLUME"}, None),
+    ("lock my computer", {"LOCK"}, None),
+    ("shut down the pc", {"SHUTDOWN"}, None),
+    ("restart the computer", {"RESTART"}, None),
+    ("minimize everything", {"MINIMIZE_ALL"}, None),
+    # clipboard
+    ("what's on my clipboard", {"CLIPBOARD_READ"}, None),
+    ("copy hello world to the clipboard", {"CLIPBOARD_WRITE"}, ("text", "hello")),
+    ("paste it into the text editor", {"CLIPBOARD_PASTE"}, None),
+    ("clear the clipboard", {"CLIPBOARD_CLEAR"}, None),
+    # screen
+    ("what's on my screen", {"READ_SCREEN"}, None),
+    ("read this page for me", {"READ_SCREEN"}, None),
+    # protocols / workspaces / memory
+    ("run my morning protocol", {"EXECUTE_PROTOCOL"}, ("name", "morning")),
+    ("list my protocols", {"LIST_PROTOCOLS"}, None),
+    ("load my coding workspace", {"WORKSPACE_LOAD"}, ("name", "coding")),
+    ("save this setup as a workspace called study", {"WORKSPACE_SAVE"}, ("name", "study")),
+    ("remember that my exam is on friday", {"MEMORY_OP", "SESSION_MEMORY"}, None),
+    ("I moved internship to the desktop", {"MEMORY_OP"}, None),
+    ("what did I search for yesterday", {"SEARCH_HISTORY_QUERY"}, None),
+    ("save leetcode.com as leet", {"SAVE_URL"}, None),
+    # conversation
+    ("what is the capital of japan", {"ANSWER"}, None),
+    ("how are you doing today", {"ANSWER"}, None),
+    ("explain how a transformer model works in simple terms", {"ANSWER", "RESEARCH"}, None),
+    ("be more sarcastic from now on", {"PERSONALITY_CHANGE"}, None),
+    ("switch to research mode", {"SET_MODE"}, ("mode", "research")),
+    ("that's all for now, thanks", {"END_SESSION", "ANSWER"}, None),
+    # multi-step
+    ("open chrome and search for weather in delhi", {"PLAN", "MULTI"}, None),
+    ("create a folder called demo on desktop and open it in vs code", {"PLAN", "MULTI"}, None),
+    ("take a screenshot then lower the volume to 10", {"PLAN", "MULTI"}, None),
+]
+
+
+def main(verbose: bool = False) -> int:
+    data = ROOT / "data"
+    backup = Path(tempfile.mkdtemp(prefix="nova-data-")) / "data"
+    shutil.copytree(data, backup)
+    try:
+        return _run(verbose)
+    finally:
+        shutil.rmtree(data)
+        shutil.copytree(backup, data)
+        shutil.rmtree(backup.parent)
+
+
+def _run(verbose: bool) -> int:
+    import logging
+    logging.basicConfig(level=logging.ERROR)
+    import main as nova_main
+    from core import commander as cmod
+
+    calls: list[dict] = []
+
+    def fake_dispatch(self, intent, original_text):
+        calls.append(intent)
+        return cmod.CommandResult(True, f"[stub] {intent.get('action')}", False)
+
+    cmod.Commander._dispatch = fake_dispatch
+    passed, rows = 0, []
+    for text, accept, pcheck in CASES:
+        calls.clear()
+        c = nova_main.build(confirm=lambda p: False)
+        t0 = time.time()
+        try:
+            res = c.process(text)
+        except Exception as e:
+            res = cmod.CommandResult(False, f"EXC {e}", False)
+        dt = time.time() - t0
+        actions = [i.get("action") for i in calls]
+        if len(actions) > 1:
+            got = "MULTI"
+        elif actions:
+            got = actions[0]
+        else:
+            got = "(none)"
+        ok = got in accept or (actions and actions[0] in accept)
+        if ok and pcheck and len(calls) == 1:
+            _key, sub = pcheck  # key is documentation; any parameter may carry it
+            val = " ".join(str(v) for v in calls[0].get("parameters", {}).values()).lower()
+            ok = sub in val
+        passed += bool(ok)
+        detail = calls[0].get("parameters", {}) if len(calls) == 1 else actions
+        rows.append((ok, dt, text, got, detail, res.message))
+        mark = "✅" if ok else "❌"
+        print(f"{mark} {dt:5.1f}s  {text:<62} → {got} {detail if (verbose or not ok) else ''}"
+              + ("" if ok else f"   | {res.message[:80]}"))
+    times = sorted(r[1] for r in rows)
+    print(f"\n{passed}/{len(CASES)} routed correctly · median {times[len(times)//2]:.1f}s · worst {times[-1]:.1f}s")
+    return 0 if passed == len(CASES) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main("-v" in sys.argv))

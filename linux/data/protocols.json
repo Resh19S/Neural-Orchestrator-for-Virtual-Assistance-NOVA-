@@ -1,0 +1,136 @@
+{
+  "rest": [
+    {
+      "action": "OPEN_FOLDER",
+      "parameters": {
+        "path": "games"
+      }
+    },
+    {
+      "action": "OPEN_APP",
+      "parameters": {
+        "app": "steam"
+      }
+    }
+  ],
+  "work": [
+    {
+      "action": "OPEN_IN_VSCODE",
+      "parameters": {
+        "path": "projects"
+      }
+    },
+    {
+      "action": "SEARCH_GOOGLE",
+      "parameters": {
+        "query": "perplexity"
+      }
+    },
+    {
+      "action": "OPEN_YOUTUBE",
+      "parameters": {
+        "query": ""
+      }
+    }
+  ],
+  "morning": [
+    {
+      "action": "OPEN_APP",
+      "parameters": {
+        "app": "chrome"
+      }
+    },
+    {
+      "action": "OPEN_IN_VSCODE",
+      "parameters": {
+        "path": "nova"
+      }
+    },
+    {
+      "action": "SET_VOLUME",
+      "parameters": {
+        "level": 40
+      }
+    }
+  ],
+  "focus": [
+    {
+      "action": "MINIMIZE_ALL",
+      "parameters": {}
+    },
+    {
+      "action": "SET_VOLUME",
+      "parameters": {
+        "level": 30
+      }
+    }
+  ],
+  "dev": [
+    {
+      "action": "OPEN_IN_VSCODE",
+      "parameters": {
+        "path": "nova"
+      }
+    },
+    {
+      "action": "OPEN_APP",
+      "parameters": {
+        "app": "chrome"
+      }
+    },
+    {
+      "action": "OPEN_APP",
+      "parameters": {
+        "app": "discord"
+      }
+    }
+  ],
+  "research mode": [
+    {
+      "action": "OPEN_APP",
+      "parameters": {
+        "app": "chrome"
+      }
+    },
+    {
+      "action": "MINIMIZE_ALL",
+      "parameters": {}
+    },
+    {
+      "action": "SET_VOLUME",
+      "parameters": {
+        "level": 20
+      }
+    }
+  ],
+  "shutdown routine": [
+    {
+      "action": "SCREENSHOT",
+      "parameters": {}
+    },
+    {
+      "action": "LOCK",
+      "parameters": {}
+    }
+  ],
+  "test": [
+    {
+      "action": "OPEN_APP",
+      "parameters": {
+        "app": "claude"
+      }
+    },
+    {
+      "action": "OPEN_APP",
+      "parameters": {
+        "app": "chatgpt"
+      }
+    },
+    {
+      "action": "OPEN_APP",
+      "parameters": {
+        "app": "vscode"
+      }
+    }
+  ]
+}

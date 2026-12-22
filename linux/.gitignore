@@ -1,0 +1,13 @@
+# Secrets
+config/secrets.yaml
+# Runtime and personal data
+data/logs/
+data/session_memory.json
+data/context_graph.json
+data/search_history.json
+data/usage_history.json
+data/hud_prefs.json
+data/cloud_usage.json
+data/screens/
+__pycache__/
+.pytest_cache/

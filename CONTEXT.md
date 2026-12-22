@@ -7,6 +7,32 @@ A Windows voice-activated desktop automation assistant. The user speaks a comman
 
 ---
 
+## Linux Port — In Progress (branch `nova-linux-browser`)
+
+NOVA is moving to the user's Fedora 44 laptop (GNOME 50 on Wayland, Ryzen 5 5600H, 14 GB RAM, RX 6500M 4 GB + Vega iGPU). **Everything Linux-only lives in `linux/`**; the Windows code described in the rest of this file is unchanged and is the reference. Full design, benchmarks and test results: `linux/DESIGN.md`.
+
+**Why:** Gemini became prepaid (~500 INR/month), which is too expensive. The Linux build uses a **local model**, and Gemini only as a free-tier fallback (max 40 calls/day). The prepaid key is never read on Linux.
+
+| Layer | Linux |
+|---|---|
+| Brain | Qwen3.5 4B (Q4_K_M) on the RX 6500 via llama.cpp Vulkan (`linux/bin/nova-brain`, port 8090); reads images too (vision projector) |
+| Speech-to-text | whisper.cpp large-v3-turbo on the Vega iGPU (built and timed, not wired in yet) |
+| Desktop control | computer-use-linux (AT-SPI MCP server) + its GNOME Shell extension |
+| Browser goals | browser-use, handed whole goals; risky goals (login, payment, messages, forms) need confirmation twice |
+| Apps / files / volume / clipboard | `.desktop` entries, `gio open`, `wpctl`, `wl-clipboard` |
+| Search / news / research | Bing results + page text + RSS, summarised by Qwen (no browser screenshots) |
+| Entry point | `python3 linux/main.py` (text REPL until the voice pipeline is ported) |
+
+**Status (2026-12-23):** Windows brain ported (commander, memory, protocols, workspaces, quick URLs, context). Windows data migrated (`C:\` → `/mnt/windows`). Tests: unit 72/72, routing 55/55 (`linux/bench/capabilities.py`), live actions 34/36 (`linux/bench/live_system.py`; the 2 failures need one log out and in for the GNOME extension).
+
+**Not ported yet:** wake word, voice capture, TTS, the HUD/floating pill.
+
+**Known issue:** a game on the RX 6500 slows the brain ~7× (it shares the card). Normal apps don't. Proposed: game mode that moves the brain to the Vega.
+
+**Routing fixes found by the Linux tests** (likely also present on Windows): imperative "move X to Y" was stored as a location memory; "delete the folder X" hit the memory-forget pattern; underscores became spaces in names; "switch to research mode" started research; "save site.com as name" became a note; WRITE_FILE / SET_MODE / END_SESSION were missing from the intent prompt.
+
+---
+
 ## Tech Stack
 | Layer | Tech |
 |---|---|
@@ -74,15 +100,25 @@ voice input
   → commander.process()
       ├─ pending state checks          # confirmations, path/app learning, research follow-up
       ├─ greeting detection            # startup suggestion via BehaviorTracker
-      ├─ local regex _patterns         # ~80% of commands matched here, no API call
-      │     └─ if ANSWER action → fall through to LLM
+      ├─ rich_parse()                  # ★ runs FIRST — conversational multi-intent (>50 chars + transition markers)
+      ├─ _needs_gemini(text)?
+      │     YES → Gemini with get_rich_context()   # pronouns, follow-ups, narratives
+      │     NO  → local regex _patterns            # short, clean, unambiguous commands only
+      │               └─ if ANSWER → fall through to Gemini
       ├─ forced_mode check (HUD)       # convo/search/research override
-      ├─ _is_conversational_followup() # skip intent parse for follow-up questions
-      └─ llm.get_intents()             # dual-backend → list of {action, parameters, response_text}
+      ├─ _is_conversational_followup() # skip intent parse, go direct to generate_response()
+      └─ llm.get_intents(rich_context) # Gemini resolves pronouns + routes
   → _dispatch() per intent
   → CommandResult(success, message, needs_speech, speech_text)
   → TTS speaks if hud.tts_enabled and needs_speech
 ```
+
+**`_needs_gemini(text)` — the hybrid filter (5 conditions, any one → Gemini):**
+- `len > 6 words` — long commands likely have structure regex can't parse
+- `it / that / this` — pronouns need conversation context to resolve
+- `,` in text — preamble+command pattern (`"I downloaded X, search it"`)
+- narrative words: `called, named, downloaded, moved, just, was, could, should, maybe, found, placed`
+- Result: ~69% stay on regex fast-path (<1ms), ~31% go to Gemini with full context
 
 ---
 
@@ -202,8 +238,10 @@ NOVAHud (QWidget)
 ---
 
 ## Input Preprocessor (input_preprocessor.py)
-- Strips politeness: "can you please", "hey nova", "thanks"
+
+- Strips politeness: "can you please", "hey nova", "morning nova", "good afternoon nova", "thanks"
 - Pronoun resolution: "open it" → last opened path, "research on it" → last subject
+- `_SUBJECT_MORE_GUARD`: skips pronoun substitution when input contains `more...this/that` or `explain/elaborate/tell me` — prevents "explain more about this" from resolving to the last command target
 - Normalises hyphens/underscores to spaces in name-like tokens
 - Skips URLs and absolute paths
 
@@ -214,11 +252,19 @@ Multi-turn state machine — checked at top of `process()` in this order:
 1. `nevermind` → clears all pending states
 2. `_pending_overwrite_url` — URL already exists, awaiting yes/no
 3. `_pending_suggestions` — startup routine yes/no
-4. `_pending_path_learn` — user supplying path for unknown folder
+4. `_pending_path_learn` — user supplying path or **location hint** for unknown folder
 5. `_pending_app_learn` — user supplying exe path for unknown app
-6. `_last_research_path` — "want me to open the research file?" yes/no
-7. `_pending_search_result` — found folder, "open it?" yes/no
-8. `_pending_memory_edit` — multi-turn memory edit (protocol step, profile field)
+6. `_pending_app_url_choice` — user chose app vs browser for a new app
+7. `_last_research_path` — "want me to open the research file?" yes/no
+8. `_pending_search_result` — found folder, "open it?" yes/no
+9. `_pending_memory_edit` — multi-turn memory edit (protocol step, profile field)
+10. `_pending_rich_suggestion` — rich parse offered a protocol/action, awaiting yes/no
+
+**Location hint handling in `_pending_path_learn`:**
+When NOVA can't find a folder and asks "do you know where it is?", the user can reply with a location hint instead of a full path:
+- `"it should be in Old Laptop Backup folder"` → extracts `"Old Laptop Backup"`, looks it up in memory/drives, calls `_find_in(folder_name, hint_path)` directly
+- `"search in X folder it must be there somewhere"` → same — trailing noise stripped
+- Only falls through to ask for a full path if the hint doesn't resolve
 
 ---
 
@@ -230,12 +276,7 @@ Multi-turn state machine — checked at top of `process()` in this order:
 
 ---
 
-## Protocol Word Order Fix
-Both `"run protocol X"` and `"run X protocol"` match the regex — either word order works.
-
----
-
-## Config Keys Added (this session)
+## Config Keys
 | Key | Default | Purpose |
 |---|---|---|
 | `llm.backend` | `auto` | `auto` / `local` / `gemini` |
@@ -246,6 +287,7 @@ Both `"run protocol X"` and `"run X protocol"` match the regex — either word o
 ## GitHub
 Repository: https://github.com/Resh19S/Neural-Orchestrator-for-Virtual-Assistance-NOVA-
 Branch: master — latest push (v13.x, active development)
+Branch: `claude/nova-linux-advanced-1766200000` — Linux port (`linux/`); worked on locally as `nova-linux-browser`, pushed manually by the user
 
 ---
 
@@ -253,11 +295,9 @@ Branch: master — latest push (v13.x, active development)
 
 ### `core/intent_matcher.py`
 Embedding-based fuzzy intent classifier. `sentence-transformers all-MiniLM-L6-v2` (~90MB).
-- Warms up in background thread at startup (~1s), costs ~3-8ms per query
-- ~100 anchor phrases covering every action type
-- Pipeline position: regex → **fuzzy matcher** → LLM
-- Handles typos, synonyms, missing apostrophes, alternate phrasing
-- Threshold: 0.52 cosine similarity — below that falls through to LLM
+- Module still loaded at startup (warmup thread runs) but **no longer called in routing**
+- Removed from pipeline after field test showed 17% accuracy on ambiguous inputs — was primary source of wrong routing
+- `_resolve_fuzzy_params` and related helpers kept in file for reference
 
 ### `core/session_memory.py`
 Cross-session persistent memory. `data/session_memory.json`.
@@ -291,7 +331,7 @@ raw text
   → politeness strip
   → pronoun resolution
   → separator normalization
-  → regex / fuzzy / LLM
+  → _needs_gemini()? → Gemini with rich context / regex fast-path
 ```
 
 Handles:
@@ -308,7 +348,13 @@ Handles:
 [user profile block]
 [session memory block]     ← top 15 scored entries from session_memory.json
 [context graph block]      ← active_focus, active_mode, pending_threads
+[rich context block]       ← last 3 turns + last referenced entity + last NOVA response
+                              (get_rich_context() — used for pronoun/follow-up resolution)
 ```
+
+**`get_rich_context()` vs `get_context_string()`:**
+- `get_context_string()` — compact command history, used by rich_parse and generate_response
+- `get_rich_context()` — richer block for intent parsing: includes last subject entity and last NOVA answer text, enabling Gemini to resolve "it/that/this" without Python heuristics
 
 ---
 
@@ -331,162 +377,6 @@ Multi-category proactive detection. Watches window title every 15s.
 - Cooldown: 30 min per topic slug (normalised, first 40 chars to handle truncated titles)
 - Cooldown set at Tier 1 pass (before Tier 2) — prevents repeated vision calls on same window
 
-**Known bugs fixed:**
-- `monitor_on`/`dnd` now read from `hud_prefs.json` directly at startup (not HUD instance — race condition)
-- Tier 1 slug normalisation strips `…` and `-` suffixes so truncated VS Code titles don't bypass cooldown
-- Both raw slug and confirmed_slug written to cooldowns after Tier 2 fires
-
----
-
-## Bugs Fixed (all sessions)
-- "search it" → searched literal "it" (fixed `_SUBJECT_IT_PATTERN` in preprocessor)
-- `NameError: stripped` in `_do_open_in_vscode`
-- Research confirmation loop (removed `_pending_research`, fires directly)
-- HUD opened too large on startup (1500ms `_initializing` guard + `_expand()` check)
-- HUD dynamic sizing: `ScrollableMessage` emits `content_height_changed`, window grows/shrinks live
-- `_msg_old` overlapping `_msg_new` (converted to plain `QLabel` with elide, fixed height 18px)
-- After collapse+reopen, chat restored to wrong height (`_last_content_h` persists across collapse)
-- `_pending_memory_edit` collision (warns before overwriting)
-- Silent URL overwrite (added `_pending_overwrite_url` confirm flow)
-- Duplicate protocol steps (`add_protocol_step` dedup check)
-- "run work protocol" took 3-5s (regex only matched `run protocol X`, not `run X protocol`)
-- Ollama timeout too short for cold CPU load (bumped to `max(config.timeout, 25.0)`)
-- Settings panel squished (SETTINGS_H bumped to 460px)
-- Ravenfield exe path wrong in config.yaml (corrected to `C:/games/Ravenfield/ravenfield.exe`)
-- `"whats on my screen"` → ANSWER instead of READ_SCREEN (Whisper drops apostrophes, fixed `what(?:'?s|\s+is)`)
-- `"forget the opera preference"` → no match (fuzzy token matching in `forget_by_content`)
-- `"list all memories"` regex miss (expanded SESSION_MEMORY list patterns)
-- `"from now on always..."` → PERSONALITY_CHANGE instead of SESSION_MEMORY (added explicit save pattern before PC)
-- `"show all memories"` → MINIMIZE_ALL collision (tightened MINIMIZE_ALL to require "windows" after "show all")
-- `sentence_transformers` missing in NOVA venv (was only in system Python, now installed in venv)
-- Activity monitor `enabled` always `False` at startup (read from HUDBridge not NOVAHud — now reads hud_prefs.json)
-- Activity monitor DND ignored at startup (same race condition — fixed same way)
-- Tier 2 vision called repeatedly on same window (cooldown set after Tier 2 instead of before — fixed)
-- VS Code truncated title bypassed cooldown (`…` suffix made slug different every tick — now normalised)
-- BBC Sport articles not detected (article title had no keywords — URL domain fallback via UIAutomation added)
-- DND ON yet suggestion fired (hud_prefs.json `dnd:true` not reaching activity_monitor at init — fixed)
-- `"open my github profile"` → opened `https://github.com` instead of `https://github.com/Resh19S` — three root causes: fuzzy matcher used `OPEN_URL` not `OPEN_URL_SHORTCUT`; regex extracted `"github profile"` instead of `"my github"`; `fuzzy_lookup` substring match picked shorter key over more specific one — all fixed
-- All browser focus calls hardcoded to `"Chrome"` — silently failed for Opera users; now tries Chrome → Opera → Edge → Firefox → Brave in order
-
----
-
-## LLM Routing Stats (last 3 days, 46 routing events)
-
-| Layer | Count | % | Notes |
-|---|---|---|---|
-| Regex | 33 | 72% | Zero cost, <1ms |
-| Conversational follow-up | 4 | 9% | Regex-detected ANSWER → `generate_response()` direct |
-| Fuzzy matcher | 2 | 4% | Zero API cost, ~5ms |
-| Ollama | 2 | 4% | Both timed out (cold CPU), fell to Gemini |
-| Gemini direct | 5 | 11% | No local match, compound/PLAN commands |
-
-**Ollama success rate: 0%** — both calls hit cold-load timeout. Warm Ollama (used earlier in same session) would succeed.
-
-**Gemini token usage (97 calls, ~3 days):** ~107,500 tokens total — ~10.7% of free tier daily quota spread over 3 days. ~$0.008 paid cost. Activity monitor Tier 2 was the dominant driver (~49% of tokens) — cooldown bugs now fixed.
-
-**How to identify which backend handled a command in logs:**
-- `Local pattern matched` → regex, no LLM
-- `IntentMatcher: matched` → fuzzy, no LLM
-- `get_intents: using Ollama` → Ollama
-- Gemini HTTP call with no Ollama line → Gemini
-- `Conversational follow-up` → `generate_response()` direct to Gemini
-
----
-
-## PLAN Pipeline — Verified Working
-
-`"search for the best FastAPI alternatives and tell me what's new"` confirmed pipeline:
-```
-No local match → LLM → PLAN (2 steps)
-  Step 1: SEARCH_GOOGLE "best FastAPI alternatives" → browser opened
-  Step 2: READ_SCREEN (3.5s wait + browser focus) → Gemini vision reads results
-  Answer from vision — NOT from training data
-```
-Gemini answered from what was on screen, not from training knowledge. Pipeline matches README description exactly.
-
----
-
-## HUD Icons Reference
-| Icon | Name | What it does |
-|---|---|---|
-| Speaker | Mute | TTS on/off — NOVA still processes and shows responses, just doesn't speak |
-| Eye | Activity monitor | Watches active window title every 15s — fires category-aware suggestions |
-| Moon | Do Not Disturb | Silences suggestions without stopping monitor; context graph still updated |
-
----
-
-## Docs
-| File | Purpose |
-|---|---|
-| `docs/feature_list.md` | Full feature reference — every command, trigger, and output |
-| `docs/plans.md` | Full roadmap — Phases A–I with complexity ratings |
-| `docs/NOVA.md` | Developer capability reference + test commands |
-| `README.md` | GitHub showcase — autonomous intelligence framing |
-
----
-
-## Smart App/URL Resolver — Current State (`system_control/apps.py` + `core/commander.py`)
-
-Unified resolution chain for all `"open X"` commands. Priority order:
-
-```
-1. learned_apps.json          — previously saved path (exe, shell: URI, or url:)
-2. APP_REGISTRY whitelist     — known apps (Claude, ChatGPT, Opera, Discord, Steam etc)
-3. find_app_exe()             — filesystem search (Program Files, AppData, Start Menu)
-                                + Store app fallback via Get-StartApps (PowerShell)
-4. quick_urls.json            — saved URL shortcuts
-5. _WEB_SERVICE_MAP           — 30 built-in web fallbacks (notion, figma, spotify etc)
-6. Two-option ask             — "Want me to open X.com, or do you have a local path?"
-```
-
-**Learning behaviour:**
-- Desktop app found via filesystem → saved to `learned_apps.json` as exe path
-- Store app found via Get-StartApps → saved as `shell:AppsFolderAppID`
-- Web fallback used → saved as `url:https://...`
-- User provides path → saved and opened immediately
-- All saved entries → instant on next call, no search
-
-**Key insight:** NOVA knows *how* you access each service — app or browser. `"open claude"` opens the desktop app. `"open chatgpt"` (no app installed) opens chat.openai.com. Never re-derives after first resolution.
-
-**APP_REGISTRY additions:** Claude (Store), ChatGPT (Store), Opera, Opera GX
-**Bugs fixed:**
-- `"open claude"` → opened claude.ai URL instead of desktop app (URL shortcut fired before app check)
-- All browser focus calls hardcoded to Chrome — now tries Chrome → Opera → Edge → Firefox → Brave
-- `"open my github profile"` → opened github.com instead of github.com/Resh19S (3 root causes in fuzzy lookup, regex extraction, and fuzzy matcher anchors — all fixed)
-
----
-
-## Bugs Fixed (all sessions)
-- "search it" → searched literal "it" (fixed `_SUBJECT_IT_PATTERN` in preprocessor)
-- `NameError: stripped` in `_do_open_in_vscode`
-- Research confirmation loop (removed `_pending_research`, fires directly)
-- HUD opened too large on startup (1500ms `_initializing` guard + `_expand()` check)
-- HUD dynamic sizing: `ScrollableMessage` emits `content_height_changed`, window grows/shrinks live
-- `_msg_old` overlapping `_msg_new` (converted to plain `QLabel` with elide, fixed height 18px)
-- After collapse+reopen, chat restored to wrong height (`_last_content_h` persists across collapse)
-- `_pending_memory_edit` collision (warns before overwriting)
-- Silent URL overwrite (added `_pending_overwrite_url` confirm flow)
-- Duplicate protocol steps (`add_protocol_step` dedup check)
-- "run work protocol" took 3-5s (regex only matched `run protocol X`, not `run X protocol`)
-- Ollama timeout too short for cold CPU load (bumped to `max(config.timeout, 25.0)`)
-- Settings panel squished (SETTINGS_H bumped to 460px)
-- Ravenfield exe path wrong in config.yaml (corrected to `C:/games/Ravenfield/ravenfield.exe`)
-- `"whats on my screen"` → ANSWER instead of READ_SCREEN (Whisper drops apostrophes, fixed `what(?:'?s|\s+is)`)
-- `"forget the opera preference"` → no match (fuzzy token matching in `forget_by_content`)
-- `"list all memories"` regex miss (expanded SESSION_MEMORY list patterns)
-- `"from now on always..."` → PERSONALITY_CHANGE instead of SESSION_MEMORY (added explicit save pattern before PC)
-- `"show all memories"` → MINIMIZE_ALL collision (tightened MINIMIZE_ALL to require "windows" after "show all")
-- `sentence_transformers` missing in NOVA venv (was only in system Python, now installed in venv)
-- Activity monitor `enabled` always `False` at startup (read from HUDBridge not NOVAHud — now reads hud_prefs.json)
-- Activity monitor DND ignored at startup (same race condition — fixed same way)
-- Tier 2 vision called repeatedly on same window (cooldown set after Tier 2 instead of before — fixed)
-- VS Code truncated title bypassed cooldown (`…` suffix made slug different every tick — now normalised)
-- BBC Sport articles not detected (article title had no keywords — URL domain fallback via UIAutomation added)
-- DND ON yet suggestion fired (hud_prefs.json `dnd:true` not reaching activity_monitor at init — fixed)
-- `"open my github profile"` → opened wrong URL (3 root causes: fuzzy matcher action, regex extraction, fuzzy_lookup scoring — all fixed)
-- All browser focus calls hardcoded to `"Chrome"` — now tries Chrome → Opera → Edge → Firefox → Brave
-- `"open claude"` → opened URL instead of desktop app (URL shortcut fired before app registry check — fixed by unified resolver)
-
 ---
 
 ## Rich Parse — Current State (`core/llm_manager.py` + `core/commander.py`)
@@ -507,54 +397,223 @@ rich_parse() → Gemini returns:
                  → pending yes/no (_pending_rich_suggestion)
 ```
 
-**Ordering fix:** Rich parse runs BEFORE conversational follow-up check — previously follow-up intercepted long sentences when last turn was ANSWER.
+**Ordering:** Rich parse runs BEFORE conversational follow-up check — previously follow-up intercepted long sentences when last turn was ANSWER.
 
-**Bugs fixed:**
-- `"nova,im done..."` — `nova[\s,]+` prefix pattern now strips all variants (no space after comma)
-- Rich parse returning `None` (nothing actionable) → falls through to `get_intents()` correctly
+---
+
+## Smart App/URL Resolver — Current State (`system_control/apps.py` + `core/commander.py`)
+
+Unified resolution chain for all `"open X"` commands. Priority order:
+
+```
+1. learned_apps.json          — previously saved path (exe, shell: URI, or url:)
+2. APP_REGISTRY whitelist     — known apps (Claude, ChatGPT, Opera, Discord, Steam, Teams, Docker etc)
+3. find_app_exe()             — filesystem search (Program Files, AppData, Start Menu)
+                                + Store app fallback via Get-StartApps (PowerShell)
+4. quick_urls.json            — saved URL shortcuts
+5. _WEB_SERVICE_MAP           — 30 built-in web fallbacks (notion, figma, spotify etc)
+6. Two-option ask             — "Want me to open X.com, or do you have a local path?"
+```
+
+**APP_REGISTRY entries (notable):**
+- Claude → `shell:AppsFolder\Claude_pzs8sxrjxfjjc!Claude`
+- ChatGPT → `shell:AppsFolder\OpenAI.ChatGPT-Desktop_...!ChatGPT`
+- Teams → `shell:AppsFolder\MSTeams_8wekyb3d8bbwe!MSTeams`
+- Docker / Docker Desktop → `C:\Program Files\Docker\Docker\Docker Desktop.exe`
+- Zoom → `shell:AppsFolder\Zoom.Zoom_ztvnmgcpfqnhp!Zoom`
+- Opera, Opera GX, Discord, Steam, VLC, Spotify, Postman, PyCharm, Roblox, Roblox Studio
+
+**Learning behaviour:**
+- Desktop app found via filesystem → saved to `learned_apps.json` as exe path
+- Store app found via Get-StartApps → saved as `shell:AppsFolderAppID`
+- Web fallback used → saved as `url:https://...`
+- User provides path → saved and opened immediately
+- All saved entries → instant on next call, no search
+
+---
+
+## LLM Routing Stats
+
+**Pre-hybrid field test (46 commands, old architecture):**
+
+| Layer | Count | % | Accuracy | Notes |
+|---|---|---|---|---|
+| Regex | 33 | 72% | 76% | Fired confidently on things it shouldn't |
+| Fuzzy matcher | 6 | 13% | **17%** | Primary source of wrong routing — removed |
+| Gemini direct | 4 | 9% | **100%** | Never wrong when called |
+| Pending state | 2 | 4% | 0% | Context hints not handled |
+| Overall | 45 | — | **67%** | |
+
+**Post-hybrid projected (same 46 commands):**
+
+| Layer | Count | % | Notes |
+|---|---|---|---|
+| Regex fast-path | 31 | 69% | Short, clean, unambiguous only |
+| Gemini with rich context | 14 | 31% | Pronouns, narratives, follow-ups |
+| Projected accuracy | — | — | **~87-93%** |
+| Gemini tokens/session | — | — | ~4,900 (20x free tier headroom at 10 sessions/day) |
+
+**Ollama:** Removed from primary path — 0% success rate in field test (cold-start timeout). Still available as fallback if backend set to `local` or `auto` in config.
+
+**How to identify routing in logs:**
+- `Local pattern matched` → regex fast-path, no LLM
+- `Sending to Gemini with rich context` → hybrid Gemini path
+- `Conversational follow-up` → `generate_response()` direct
+- `get_intents: using Ollama` → Ollama (only if backend=local/auto and Ollama warm)
+
+---
+
+## PLAN Pipeline — Verified Working
+
+`"search for the best FastAPI alternatives and tell me what's new"` confirmed pipeline:
+```
+No local match → LLM → PLAN (2 steps)
+  Step 1: SEARCH_GOOGLE "best FastAPI alternatives" → browser opened
+  Step 2: READ_SCREEN (3.5s wait + browser focus) → Gemini vision reads results
+  Answer from vision — NOT from training data
+```
+
+---
+
+## HUD Icons Reference
+| Icon | Name | What it does |
+|---|---|---|
+| Speaker | Mute | TTS on/off — NOVA still processes and shows responses, just doesn't speak |
+| Eye | Activity monitor | Watches active window title every 15s — fires category-aware suggestions |
+| Moon | Do Not Disturb | Silences suggestions without stopping monitor; context graph still updated |
+
+---
+
+## Docs
+| File | Purpose |
+|---|---|
+| `docs/feature_list.md` | Full feature reference — every command, trigger, and output |
+| `docs/plans.md` | Full roadmap — Phases A–I with complexity ratings |
+| `docs/NOVA.md` | Developer capability reference + test commands |
+| `README.md` | GitHub showcase — autonomous intelligence framing |
+| `linux/DESIGN.md` | Linux port — design, model benchmarks, port mapping, test results, next steps |
+
+---
+
+## Field Test Results (latest session)
+
+**What worked ✅**
+- "open nova in vscode" — regex, instant
+- "how are the system vitals" — ANSWER, correct
+- "i wanted to study about YOLO model..." — RESEARCH, 5 sources, file saved
+- "use vision" — fuzzy 1.00, READ_SCREEN correct
+- "open claude and search youtube and search yolo models" — multi-intent, typo handled, all 3 fired
+- "list files in game folder" / "list all files" — found C:\game correctly
+- "create test29 folder in game folder and make x.txt in that" — PLAN → correct paths
+- "list my protocols" / "run work protocol" — regex, instant
+- "load my dev workspace" — correct
+- "read my screen" — READ_SCREEN, read Perplexity page correctly
+- "where is my F Drive folder" — found C:\Old Laptop Backup\F Drive
+- "save that as a protocol called test" — saved 3-step protocol
+- "open claude" — desktop app opened (not URL)
 
 ---
 
 ## Bugs Fixed (all sessions)
-- "search it" → searched literal "it" (fixed `_SUBJECT_IT_PATTERN` in preprocessor)
-- `NameError: stripped` in `_do_open_in_vscode`
-- Research confirmation loop (removed `_pending_research`, fires directly)
-- HUD opened too large on startup (1500ms `_initializing` guard + `_expand()` check)
-- HUD dynamic sizing: `ScrollableMessage` emits `content_height_changed`, window grows/shrinks live
-- `_msg_old` overlapping `_msg_new` (converted to plain `QLabel` with elide, fixed height 18px)
-- After collapse+reopen, chat restored to wrong height (`_last_content_h` persists across collapse)
-- `_pending_memory_edit` collision (warns before overwriting)
-- Silent URL overwrite (added `_pending_overwrite_url` confirm flow)
-- Duplicate protocol steps (`add_protocol_step` dedup check)
-- "run work protocol" took 3-5s (regex only matched `run protocol X`, not `run X protocol`)
-- Ollama timeout too short for cold CPU load (bumped to `max(config.timeout, 25.0)`)
-- Settings panel squished (SETTINGS_H bumped to 460px)
-- Ravenfield exe path wrong in config.yaml (corrected to `C:/games/Ravenfield/ravenfield.exe`)
-- `"whats on my screen"` → ANSWER instead of READ_SCREEN (Whisper drops apostrophes, fixed `what(?:'?s|\s+is)`)
-- `"forget the opera preference"` → no match (fuzzy token matching in `forget_by_content`)
-- `"list all memories"` regex miss (expanded SESSION_MEMORY list patterns)
-- `"from now on always..."` → PERSONALITY_CHANGE instead of SESSION_MEMORY (added explicit save pattern before PC)
-- `"show all memories"` → MINIMIZE_ALL collision (tightened MINIMIZE_ALL to require "windows" after "show all")
-- `sentence_transformers` missing in NOVA venv (was only in system Python, now installed in venv)
-- Activity monitor `enabled` always `False` at startup (read from HUDBridge not NOVAHud — now reads hud_prefs.json)
-- Activity monitor DND ignored at startup (same race condition — fixed same way)
-- Tier 2 vision called repeatedly on same window (cooldown set after Tier 2 instead of before — fixed)
-- VS Code truncated title bypassed cooldown (`…` suffix made slug different every tick — now normalised)
-- BBC Sport articles not detected (article title had no keywords — URL domain fallback via UIAutomation added)
-- DND ON yet suggestion fired (hud_prefs.json `dnd:true` not reaching activity_monitor at init — fixed)
-- `"open my github profile"` → opened wrong URL (3 root causes: fuzzy matcher action, regex extraction, fuzzy_lookup scoring — all fixed)
-- All browser focus calls hardcoded to `"Chrome"` — now tries Chrome → Opera → Edge → Firefox → Brave
-- `"open claude"` → opened URL instead of desktop app (URL shortcut fired before app registry check — fixed by unified resolver)
-- `"open game folder"` took 89 seconds — `_find_in` had no depth limit, now has Stage 1 direct drive root check (<1ms for `C:\game`)
-- READ_NEWS read page too early — worldmonitor.app JS-heavy, wait bumped 4s → 8s + browser focus before capture
-- `"nova,im done..."` prefix not stripped — `nova[\s,]+` now handles all no-space variants
+
+**Input understanding:**
+- `"search it"` → searched literal "it" — `_SUBJECT_IT_PATTERN` in preprocessor
+- `"try searching it"` → literal search — extended pattern to match `try searching/searching it`
+- `"explain more about this"` → over-substituted last subject — `_SUBJECT_MORE_GUARD` skips pronoun resolution when input contains `more...this/that` or `explain/elaborate/tell me`
+- `"afternoon nova open vscode"` → FIND_FOLDER — greeting before "nova" not stripped; added `[morning/afternoon/evening] nova` to `_POLITENESS_PREFIX`
+- `"whats on my screen"` → ANSWER — fixed `what(?:'?s|\s+is)` for Whisper apostrophe drops
+- `"i wanted to study about YOLO model i have a usecase related to it"` → topic included trailing clause — research regex now stops at: `i have/want/need/wanna`, `for a`, `my X has/wants/asked`, `related to it/my`, `have a usecase`
+- `"from now on always..."` → PERSONALITY_CHANGE — added explicit save pattern before PC check
+- `"show all memories"` → MINIMIZE_ALL collision — tightened MINIMIZE_ALL to require "windows"
+
+**Routing / context:**
+- **Fuzzy matcher removed from pipeline** — 17% accuracy on ambiguous commands; replaced with `_needs_gemini()` hybrid filter + Gemini with rich context (projected 87-93% accuracy)
+- Gemini now receives `get_rich_context()` on every LLM call — includes last 3 turns, last referenced entity, last NOVA response — enabling it to resolve pronouns and follow-ups without Python heuristics
+- Gemini intent prompt updated with explicit pronoun resolution rules: never pass `"it"/"that"/"this"` literally, strip preambles, resolve follow-ups using history
+- `"run gaming from workspaces"` → WORKSPACE_SAVE — swapped pattern registration: `from workspaces` pattern now fires before generic `workspace` pattern
+- `"run dev workspace"` → name=`"run dev workspace"` in fuzzy — added verb+suffix strip in `_resolve_fuzzy_params` for workspace/protocol actions (kept as safety net for any future fuzzy calls)
+- `"set vol to 50"` → wrong params in fuzzy fallback — added `SET_VOLUME: "level"` to `_PARAM_KEY`
+- `"it should be in Old Laptop Backup"` after failed FIND_FOLDER → asked for full path — `_pending_path_learn` now detects location hints, resolves via memory/drive scan, calls `_find_in` directly
 - Rich parse intercepted by conversational follow-up when last turn was ANSWER — ordering fixed, rich parse runs first
+- `"run work protocol"` took 3-5s — regex only matched `run protocol X`, not `run X protocol`
+- `"i downloaded a file called X, search it"` → searched literally — now caught by `_needs_gemini()` (comma + pronoun), routed to Gemini with context which resolves "it" to X
+- `"i downloaded a file called X, where is it"` → FIND_FOLDER with name=`"it"` — same fix
+
+**Folder / file search:**
+- `"search for a folde called F Drive"` → Google search — FIND_FOLDER pattern now typo-tolerant: `fold(?:er|e[rs]?)?`; placed before SEARCH_GOOGLE
+- `"open game folder"` took 89s — `_find_in` had no depth limit; Stage 1 direct drive root check added (<1ms for `C:\game`)
+
+**App resolution:**
+- `"open claude"` → opened URL instead of desktop app — URL shortcut fired before app registry check; fixed by unified resolver priority
+- `"open my github profile"` → opened github.com — three root causes: fuzzy matcher action, regex extraction, fuzzy_lookup scoring; all fixed
+- Docker Desktop took ~3.5 min — not in APP_REGISTRY; added with direct exe path
+- `"open teams"` → filesystem scan — Teams is a Store app; added as `shell:AppsFolder\MSTeams_...`
+- All browser focus calls hardcoded to `"Chrome"` — now tries Chrome → Opera → Edge → Firefox → Brave
+
+**HUD / system:**
+- HUD opened too large on startup — 1500ms `_initializing` guard + `_expand()` check
+- HUD dynamic sizing: `ScrollableMessage` emits `content_height_changed`, window grows/shrinks live
+- `_msg_old` overlapping `_msg_new` — converted to plain `QLabel` with elide, fixed height 18px
+- After collapse+reopen, chat restored to wrong height — `_last_content_h` persists across collapse
+- Settings panel squished — SETTINGS_H bumped to 460px
+- READ_NEWS read page too early — worldmonitor.app JS-heavy, wait bumped 4s → 8s + browser focus
+- `"nova,im done..."` prefix not stripped — `nova[\s,]+` now handles all no-space variants
+
+**Activity monitor:**
+- `monitor_on`/`dnd` always False at startup — race condition; now reads `hud_prefs.json` directly
+- Tier 2 vision called repeatedly on same window — cooldown now set before Tier 2 fires
+- VS Code truncated title bypassed cooldown — `…` suffix normalised in slug
+- BBC Sport articles not detected — URL domain fallback via UIAutomation added
+- DND ON yet suggestion fired — `hud_prefs.json dnd:true` not reaching activity_monitor at init
+
+**API / network:**
+- Gemini 429 `RESOURCE_EXHAUSTED` (prepaid credits depleted) → NOVA said "trouble reaching network" — now says correct billing message; auto-switches to free-tier fallback key and retries transparently
+
+**Other:**
+- `NameError: stripped` in `_do_open_in_vscode`
+- Research confirmation loop — removed `_pending_research`, fires directly
+- `_pending_memory_edit` collision — warns before overwriting
+- Silent URL overwrite — added `_pending_overwrite_url` confirm flow
+- Duplicate protocol steps — `add_protocol_step` dedup check
+- Ollama timeout too short — bumped to `max(config.timeout, 25.0)`
+- `sentence_transformers` missing in NOVA venv — installed in venv
+
+---
+
+## Gemini Dual-Key Fallback (llm_manager.py + config/api_keys.py)
+
+Primary key is prepaid (`gemini_api_key` in `secrets.yaml`). Free-tier key stored as `gemini_api_key_fallback`.
+
+**Auto-switch behaviour:**
+- Any 429 / `RESOURCE_EXHAUSTED` response → sets `__QUOTA_EXHAUSTED__` sentinel (distinct from `__NETWORK_ERROR__`)
+- `_call_with_retry` and `_call_with_grounding` both detect quota exhaustion → swap `self.client` to fallback key mid-session → retry the same call transparently
+- If both keys exhausted → NOVA says `"Gemini API credits are exhausted. Top up at ai.google.dev or check your billing."` (no more misleading "network error")
+- `_using_fallback_key` flag prevents infinite retry loop between keys
+
+**`api_keys.py`:**
+- `get_gemini_api_key()` → primary key from `secrets.yaml` or `GEMINI_API_KEY` env var
+- `get_gemini_fallback_key()` → fallback key from `secrets.yaml` or `GEMINI_API_KEY_FALLBACK` env var; returns `""` if not set (no error)
+
+**`secrets.yaml` format:**
+```yaml
+gemini_api_key: <primary prepaid key>
+gemini_api_key_fallback: <free-tier key>
+```
+
+---
+
+## Known Remaining Edge Cases
+- `"X could be in this or that folder"` — two candidate locations; hint extractor gets `"this or that"`. NOVA fails gracefully and asks for full path. Multi-branch hint search not yet implemented.
+- Ollama cold-start timeout — 0% success in field test. Removed from default path; available via `backend: local` in config for warm sessions.
+- `"open teams"` — routes to OPEN_URL_SHORTCUT (quick_urls match) instead of OPEN_APP. Teams is in APP_REGISTRY but URL shortcut fires first. Structural priority issue, not yet fixed.
+- Fuzzy matcher module still loaded at startup (warmup thread runs, ~1s) — wasted. Can be disabled in config once hybrid is validated stable.
 
 ---
 
 ## Next: Planned / In Progress
+- **Linux port** (`linux/`) — log out/in to finish desktop tests → floating pill (PyQt under XWayland) → game mode → voice pipeline (whisper, Silero VAD, openWakeWord, Piper)
 - **Sequence pattern learning (Phase B)** — NOVA learns co-occurrence habits, suggests proactively
 - **Terminal execution (Phase A)** — run commands in Windows Terminal, read output back
 - **Context graph hardening** — multi-clause noise (multiple side-effects in one preamble)
 - **Gmail + Google Calendar** — voice-driven email/calendar (Phase E)
-- **GPU inference** — waiting on Ollama Vulkan backend for RDNA2 (RX 6500M)
+- **GPU inference** — solved on Linux: llama.cpp Vulkan runs Qwen3.5 4B on the RX 6500M at ~480 tokens/s prompt, ~31 tokens/s reply (Windows still CPU-only)

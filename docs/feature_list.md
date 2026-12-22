@@ -1,5 +1,7 @@
 # NOVA — Feature List
 
+> **Linux port:** every feature below except the HUD, voice input/output and the proactive activity monitor is ported to Fedora Linux in `linux/` and covered by `linux/bench/capabilities.py`. On Linux, search, news and research read page text instead of screenshots, and screen reading uses the local Qwen model. See `linux/DESIGN.md`.
+
 ---
 
 ## App Control

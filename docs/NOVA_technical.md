@@ -268,7 +268,7 @@ Correction logging: when NOVA misclassifies a command and the user corrects it, 
 Not continuous weight updates (unsafe, slow) — scheduled overnight fine-tunes on logged correction data.
 
 ### GPU Inference (ROCm / Vulkan)
-Current bottleneck: RX 6500M RDNA2 is CPU-only under Ollama on Windows (no ROCm support for that card yet). When Ollama adds Vulkan backend support (in progress upstream), local inference drops from ~2s to ~200-300ms for 3B models. The architecture is already positioned for this — backend swap requires zero code changes.
+On Windows the RX 6500M RDNA2 is CPU-only under Ollama (no ROCm support for that card). **Solved in the Linux port** (`linux/`): llama.cpp's Vulkan backend runs Qwen3.5 4B on the RX 6500M at ~480 tokens/s prompt and ~31 tokens/s reply, and a command is routed in ~1-3 s. See `linux/DESIGN.md` for the full benchmarks.
 
 ### Parallel Task Execution
 Multiple independent tasks running simultaneously. `"Clean downloads, research async Python, and open dev workspace"` fires three threads, HUD tracks all three. The HUD architecture already supports this visually.

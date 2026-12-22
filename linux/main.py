@@ -1,0 +1,95 @@
+"""
+NOVA (Linux) — text-mode entry point.
+
+Runs the full brain (local Qwen via llama-server, commander, memory) with a
+keyboard REPL in place of the voice pipeline. Start the brain first:
+    linux/bin/nova-brain &
+then:
+    python3 linux/main.py            # interactive
+    python3 linux/main.py "open files"   # one-shot
+"""
+import logging
+import os
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+os.chdir(ROOT)
+sys.path.insert(0, str(ROOT))
+
+from config.settings import load_config  # noqa: E402
+
+logger = logging.getLogger("nova")
+
+
+def _setup_logging(level: str = "INFO") -> None:
+    """Log to data/logs/nova.log and warnings+ to the console."""
+    log_dir = ROOT / "data" / "logs"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    fh = logging.FileHandler(log_dir / "nova.log", encoding="utf-8")
+    fh.setLevel(getattr(logging, level.upper(), logging.INFO))
+    fh.setFormatter(logging.Formatter("%(asctime)s %(name)s %(levelname)s %(message)s"))
+    ch = logging.StreamHandler()
+    ch.setLevel(logging.WARNING)
+    ch.setFormatter(logging.Formatter("%(levelname)s %(name)s: %(message)s"))
+    root = logging.getLogger()
+    root.setLevel(logging.DEBUG)
+    root.addHandler(fh)
+    root.addHandler(ch)
+
+
+def _confirm(prompt: str) -> bool:
+    """Ask the user yes/no on the keyboard (stands in for voice confirmation)."""
+    try:
+        ans = input(f"⚠️  {prompt} [y/N] ").strip().lower()
+    except EOFError:
+        return False
+    return ans in ("y", "yes", "yeah", "yep", "sure", "do it")
+
+
+def build(confirm=_confirm):
+    """Wire config, LLM, context and commander. Returns the Commander."""
+    cfg = load_config(str(ROOT / "config" / "config.yaml"))
+    from core.llm_manager import LLMManager
+    from core.context_manager import ContextManager
+    from core.commander import Commander
+    from system_control.apps import register_custom_apps
+    from core import app_memory
+
+    register_custom_apps({**app_memory.all_learned(), **(cfg.custom_apps or {})})
+
+    llm = LLMManager(cfg.llm, user_profile=cfg.user_profile)
+    ctx = ContextManager(cfg.context.max_history)
+    commander = Commander(llm, ctx, confirm_callback=confirm)
+    return commander
+
+
+def main() -> None:
+    """Run the REPL (or a single command from argv)."""
+    _setup_logging()
+    commander = build()
+    if len(sys.argv) > 1:
+        r = commander.process(" ".join(sys.argv[1:]))
+        print(f"🤖 {r.speech_text or r.message}")
+        return
+    print("🎤 NOVA (text mode) — type a command, 'quit' to exit.")
+    while True:
+        try:
+            text = input("you › ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            break
+        if not text:
+            continue
+        if text.lower() in ("quit", "exit"):
+            break
+        try:
+            r = commander.process(text)
+            print(f"🤖 {r.speech_text or r.message}")
+        except Exception as e:
+            logger.exception("command failed")
+            print(f"❌ Error: {e}")
+
+
+if __name__ == "__main__":
+    main()

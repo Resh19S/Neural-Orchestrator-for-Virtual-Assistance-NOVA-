@@ -4,7 +4,7 @@
 
 ## What is NOVA?
 
-NOVA is a voice-activated desktop automation assistant built from scratch on Windows.
+NOVA is a voice-activated desktop automation assistant built from scratch on Windows, now being ported to Linux with a fully local brain.
 You speak (or type), NOVA understands, and your machine does what you meant — not just
 what you literally said.
 

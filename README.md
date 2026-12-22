@@ -17,6 +17,7 @@
 ![Gemini](https://img.shields.io/badge/Gemini-2.5_Flash-4285F4?style=flat-square&logo=google&logoColor=white)
 ![Ollama](https://img.shields.io/badge/Ollama-llama3.2:3b-black?style=flat-square)
 ![Windows](https://img.shields.io/badge/Windows-11-0078D4?style=flat-square&logo=windows&logoColor=white)
+![Fedora](https://img.shields.io/badge/Fedora_Linux-port_in_progress-51A2DA?style=flat-square&logo=fedora&logoColor=white)
 ![PyQt6](https://img.shields.io/badge/HUD-PyQt6-41CD52?style=flat-square)
 
 </div>
@@ -32,6 +33,22 @@ NOVA is different. It **watches**, **learns**, and **acts on its own**.
 It noticed you were reading a BBC Sport article about Ducati at midnight and surfaced a research suggestion — before you asked. You confirmed in one word, and it ran a 6-source autonomous research pipeline, read each result with Gemini Vision, synthesised a structured report, and saved it to disk. You never typed a URL.
 
 That's not a script. That's not a chatbot wrapper. That's an autonomous intelligence operating your computer.
+
+---
+
+## Linux Port — In Progress
+
+NOVA is being ported to Fedora Linux (GNOME on Wayland) in [`linux/`](linux/DESIGN.md), with a **fully local brain**: Qwen3.5 4B running on the laptop's own AMD GPU through llama.cpp (Vulkan), including image reading. Gemini is only a capped free-tier fallback.
+
+| | Status |
+|---|---|
+| Brain (routing, memory, protocols, workspaces, research) | Ported, tested: routing 55/55, live actions 34/36 |
+| Apps, files, volume, clipboard, web search, news | Working (`.desktop` apps, `gio`, `wpctl`, `wl-clipboard`) |
+| Desktop control (windows, screenshots, clicks) | computer-use-linux + GNOME extension, final checks pending |
+| Browser goals | browser-use hand-off with double confirmation for risky goals (logic written) |
+| Voice (wake word, Whisper, TTS), floating pill | Next |
+
+Try it in text mode: `linux/bin/nova-brain &` then `python3 linux/main.py`. Details, benchmarks and test results: [`linux/DESIGN.md`](linux/DESIGN.md).
 
 ---
 
@@ -379,7 +396,7 @@ Honest limitations:
 
 - **No terminal execution** — NOVA can open a terminal but can't run commands and read output back. Phase A on the roadmap.
 - **No Gmail/Calendar** — Phase E on the roadmap.
-- **GPU inference (local LLM)** — RX 6500M (RDNA2) not supported by Ollama ROCm on Windows yet. Waiting on Vulkan backend.
+- **GPU inference (local LLM) on Windows** — RX 6500M (RDNA2) not supported by Ollama ROCm on Windows. Solved in the Linux port with llama.cpp Vulkan.
 - **Multiple structured side-effects in one preamble** — `"I moved X, I prefer Y, open Z"` — only the first side-effect is dispatched from the preamble. Rich parse handles multiple *intents* but context notes are saved as text not re-dispatched.
 
 ---
@@ -397,6 +414,7 @@ Honest limitations:
 | G | Ambient intelligence — Gmail/notification monitoring | Planned |
 | H | People memory + WhatsApp integration | Planned |
 | I | Formal tool registry — declarative tool use architecture | Planned |
+| L | Linux port — local Qwen brain, GNOME desktop control, browser-use | In progress (`linux/`) |
 
 ---
 

@@ -4,7 +4,7 @@
 
 # Capabilities Reference
 
-NOVA is a voice-activated desktop automation assistant for Windows. Commands can be spoken (wake with a double-clap or "nova") or typed (`python main.py --text`). NOVA handles commands locally via regex first; ambiguous or complex commands fall back to Gemini.
+NOVA is a voice-activated desktop automation assistant for Windows (a Fedora Linux port is in progress in `linux/`, text mode: `python3 linux/main.py`). Commands can be spoken (wake with a double-clap or "nova") or typed (`python main.py --text`). NOVA handles commands locally via regex first; ambiguous or complex commands fall back to Gemini.
 
 ---
 

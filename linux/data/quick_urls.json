@@ -1,0 +1,58 @@
+{
+  "github": {
+    "url": "https://github.com",
+    "tags": ["code", "git", "repos"]
+  },
+  "my github": {
+    "url": "https://github.com/Resh19S",
+    "tags": ["code", "git", "profile"]
+  },
+  "perplexity": {
+    "url": "https://www.perplexity.ai",
+    "tags": ["ai", "search", "research"]
+  },
+  "claude": {
+    "url": "https://claude.ai",
+    "tags": ["ai", "chat"]
+  },
+  "gemini": {
+    "url": "https://gemini.google.com",
+    "tags": ["ai", "google"]
+  },
+  "chatgpt": {
+    "url": "https://chat.openai.com",
+    "tags": ["ai", "chat"]
+  },
+  "stackoverflow": {
+    "url": "https://stackoverflow.com",
+    "tags": ["code", "help", "dev"]
+  },
+  "gmail": {
+    "url": "https://mail.google.com",
+    "tags": ["email", "google"]
+  },
+  "google drive": {
+    "url": "https://drive.google.com",
+    "tags": ["storage", "google", "files"]
+  },
+  "youtube": {
+    "url": "https://www.youtube.com",
+    "tags": ["video", "music"]
+  },
+  "notion": {
+    "url": "https://www.notion.so",
+    "tags": ["notes", "productivity"]
+  },
+  "vercel": {
+    "url": "https://vercel.com/dashboard",
+    "tags": ["deploy", "hosting", "dev"]
+  },
+  "localhost": {
+    "url": "http://localhost:3000",
+    "tags": ["dev", "local", "server"]
+  },
+  "nova repo": {
+    "url": "https://github.com/Reshal-D/NOVA",
+    "tags": ["nova", "code", "git"]
+  }
+}

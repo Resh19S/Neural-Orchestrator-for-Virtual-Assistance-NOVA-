@@ -1,6 +1,20 @@
-# NOVA for Linux: design (branch `claude/nova-linux-advanced-1766200000`)
+# NOVA for Linux: design (branch `nova-linux-browser`, based on `claude/nova-linux-advanced-1766200000`)
 
-Everything Linux-only lives in `linux/`: the package `linux/nova_linux/` and this doc. The Windows code in `core/`, `system_control/`, `hud/` is untouched and is reference only. Run the tests from the repo root with `pytest linux`.
+Everything Linux-only lives in `linux/`. The Windows code in the repo root (`core/`, `system_control/`, `hud/`, `main.py`) is untouched and is reference only.
+
+| Path | What it is |
+|---|---|
+| `linux/main.py` | Text-mode entry point (keyboard REPL in place of voice until the voice pipeline is ported) |
+| `linux/core/` | The Windows brain, ported: commander, llm_manager (local-first), memory, protocols, workspaces, context |
+| `linux/system_control/` | Linux versions of the Windows modules, same function names (apps, browser, files, volume, clipboard, screen, web) |
+| `linux/config/` | `config.yaml` for Linux, `settings.py`, `api_keys.py` (free Gemini key only), `secrets.yaml` (gitignored) |
+| `linux/data/` | Learned locations, apps, protocols, URLs, workspaces, migrated from Windows |
+| `linux/nova_linux/` | New Linux-only core from the first milestone: router, risk engine, close-guard, agent loop, undo journal, browser hand-off |
+| `linux/bin/nova-brain` | Starts the local brain (llama-server) |
+| `linux/bench/` | `tooltest.py` (model tool picking), `capabilities.py` (routing), `live_system.py` (real actions) |
+| `linux/tools/migrate_windows_data.py` | One-off conversion of the Windows data files to Linux paths |
+
+Run the unit tests from the repo root with `pytest linux`.
 
 Target machine: Fedora, GNOME on Wayland, AMD RX 6500 (4 GB, Vulkan/RADV, no ROCm), `/` and `/home` are separate btrfs subvolumes (`root`, `home`) on one NVMe partition.
 
@@ -12,9 +26,9 @@ Target machine: Fedora, GNOME on Wayland, AMD RX 6500 (4 GB, Vulkan/RADV, no ROC
 | End of speech | Silero VAD | padding/trim rules, max length |
 | STT | whisper.cpp + Vulkan | server wrapper, vocabulary prompt, post-correction, WER benchmark |
 | Desktop | computer-use-linux (AT-SPI MCP) | agent loop, risk engine, close-guard, step limit |
-| Own tools | none | volume, media (MPRIS), files, apps from `.desktop` entries |
+| Own tools | wpctl, wl-clipboard, gio | volume, files, apps from `.desktop` entries (media/MPRIS not yet) |
 | Browser | Playwright MCP, browser-use | hand-off rules, injection limits |
-| Brain | MiniLM embeddings | pattern -> semantic -> LLM router |
+| Brain | Qwen3.5 4B on llama.cpp (Vulkan); Gemini free tier as capped fallback | ported commander: regex patterns, then the LLM for anything loose |
 | Undo | btrfs | undo journal |
 | Voice out | Piper | overlay UI |
 
@@ -28,7 +42,7 @@ Target machine: Fedora, GNOME on Wayland, AMD RX 6500 (4 GB, Vulkan/RADV, no ROC
 
 ## Decisions driven by GNOME + Wayland
 
-- **Overlay:** GNOME does not support layer-shell, and a Wayland client cannot place itself or stay on top. Use a small GNOME Shell extension (top-bar indicator + confirmation popup) talking D-Bus to NOVA. The old PyQt pill is not ported.
+- **Overlay (floating pill):** GNOME does not support layer-shell, and a native Wayland client cannot place itself or stay on top. Plan (2026-12-22): first run the existing PyQt pill under XWayland (`QT_QPA_PLATFORM=xcb`), where it can still position itself and request always-on-top. If that is not good enough, fall back to a small GNOME Shell extension (top-bar indicator + popup) talking D-Bus to NOVA. Not started: it comes after all capability tests pass.
 - **Hotkey:** a GNOME custom keybinding (gsettings) runs `nova-ctl toggle`, which calls NOVA over D-Bus. No global key grabbing.
 - **Input:** prefer AT-SPI actions (no injection needed). For raw clicks/keys use the RemoteDesktop portal (libei) with a stored restore token; ydotool is the fallback and needs uinput access. To be verified on the machine.
 - **Screenshots:** xdg-desktop-portal Screenshot, only for apps with no accessibility tree.
@@ -56,8 +70,8 @@ Blockers found on this machine (all setup, no code):
 
 | Blocker | Fix |
 |---|---|
-| AT-SPI off (`toolkit-accessibility` false) | `computer-use-linux setup`, then restart apps |
-| No window listing (GNOME denies Introspect) | `computer-use-linux setup-window-targeting`, then log out and in |
+| AT-SPI off (`toolkit-accessibility` false) | Done: accessibility enabled (2026-12-22) |
+| No window listing (GNOME denies Introspect) | Extension `computer-use-linux@avifenesh.dev` installed and enabled; **needs one log out and in** |
 | Screenshot unverified | first `get_app_state` will show a portal consent prompt |
 | Pointer input | portal is the only route; `/dev/uinput` not writable, no ydotool |
 
@@ -72,16 +86,89 @@ browser-use is itself an agent, so NOVA hands it one goal as one `browser_task` 
 - Web text comes back wrapped as `<untrusted_web_result>` and capped, so later prompts treat it as data.
 - `browser_use_adapter.py` is written from the README and not yet run against an installed browser-use.
 
+## Local models: measured on the target laptop (2026-12-22)
+
+Hardware: Ryzen 5 5600H, 14 GB RAM, RX 6500M 4 GB (Vulkan1), Vega iGPU borrowing up to 8 GB of system RAM (Vulkan0). Runtimes live in `~/.local/share/nova/`: llama.cpp b13605 Vulkan build, whisper.cpp v1.9.6 built with Vulkan in the `nova-build` toolbox.
+
+Split that works: **Qwen3.5 4B on the RX 6500, Whisper on the Vega.** Running both at once slowed neither.
+
+| Brain: Qwen3.5 4B Q4_K_M (2.7 GB) | RX 6500 | Vega | CPU (6 threads) |
+|---|---|---|---|
+| Reading the prompt (tokens/s) | ~480 | 154 | 69 |
+| Writing the reply (tokens/s) | ~31 | 11.6 | 11.8 |
+
+Tool picking, 20 NOVA commands (`linux/bench/tooltest.py`, run against llama-server with `--jinja`):
+
+| Mode | Correct | Median | Worst |
+|---|---|---|---|
+| Thinking off | 15/20 strict, about 18 counting acceptable replies | 1.2 s | 1.9 s (5 s first call) |
+| Thinking on | 18/20 strict, all acceptable | 3.2 s | 16.9 s |
+
+With thinking off it misses two-action commands (does only the first) and calls `answer` instead of stopping when a plan is finished. Plan: thinking off for single commands, on for multi-step planning. Use enums in tool schemas (it said `skip` for `next`) and map lowercase `~/documents` to the real XDG folders in code.
+
+| Whisper on the Vega, 11 s clip | Encode | Total |
+|---|---|---|
+| large-v3-turbo Q8_0, full 30 s window | 2.5 s | 3.5 s |
+| large-v3-turbo Q8_0, `-ac 600` | 0.9 s | 1.6 s (includes 0.65 s model load) |
+| large-v3 Q5_0, full window | 2.9 s | 5.3 s |
+| large-v3-turbo Q8_0 on CPU | 8.5 s | 9.6 s |
+
+All transcripts were exact. Not yet tested: Indian-accented recordings of the user, which decide turbo vs large-v3.
+
 ## Speech-to-text
 
-Accuracy for Indian-accented English comes first. Default candidate: large-v3 at Q8_0 (about 1.7 GB), forced `language=en`, beam search, vocabulary prompt. The model is chosen by a benchmark on the user's own recordings (WER and exact-command match), not by public numbers. Not yet measured: latency on the RX 6500.
+Accuracy for Indian-accented English comes first. Measured choice: large-v3-turbo Q8_0 on the Vega with `-ac 600` (table above); large-v3 Q5_0 stays as the fallback if turbo mishears the user. To decide with a WER benchmark on the user's own recordings. `config.yaml` defaults to large-v3-turbo.
+
+## Port of the Windows brain (2026-12-23)
+
+The Windows NOVA brain was copied into `linux/` from the latest Windows working copy and its Windows calls swapped for Linux ones. Same public functions, so `commander.py` changed only where it called Windows directly.
+
+| Windows | Linux |
+|---|---|
+| Gemini (prepaid key) for every LLM call | Local Qwen3.5 4B via llama-server; Gemini **free-tier key only** as a fallback, capped at 40 calls/day (`data/cloud_usage.json`). The prepaid key is never read. |
+| Gemini vision | Qwen3.5 vision projector (mmproj), images sent at 1024 px max (12 s, same accuracy as 1344 px) |
+| `.exe` registry, Start-menu search | `.desktop` entries (system, user, Flatpak); aliases: chrome = default browser, notepad = Text Editor, explorer = Files, terminal = Ptyxis |
+| explorer.exe / notepad.exe | `gio open` |
+| pycaw volume | `wpctl` |
+| pyperclip, Ctrl+V via pyautogui | `wl-copy` / `wl-paste`, Ctrl+V via computer-use-linux |
+| win32gui windows, UIAutomation URL | computer-use-linux `list_windows`, `focused_window`, `get_app_state` (AT-SPI) |
+| Screenshot via PIL ImageGrab | computer-use-linux `screenshot` (needs the GNOME extension) |
+| Browser screenshots + vision for search, news, research | Text pipeline: Bing HTML results, page text, RSS feeds, Wikipedia API, summarised by Qwen. Faster and works without screen capture. |
+| `C:\` paths, drive letters | Home + `/mnt/windows`; spoken `C:/...` is mapped to `/mnt/windows/...` |
+| Forbidden: `C:\Windows`, Program Files | `/etc`, `/usr`, `/boot`, `/var`, `/proc`, `/sys`, `/dev`, `/root`, `/bin`, `/lib*`, `/opt`, Windows system folders, plus `~/.ssh`, `~/.gnupg`, keyrings, NOVA's own config |
+
+Not ported yet: wake word, Whisper capture, TTS (voice pipeline), the HUD.
+
+The brain server runs in its own systemd scope capped at 3 GB (`NOVA_BRAIN_MEM`), so if RAM runs out only the brain is killed. On 2026-12-23 the OOM killer took out VS Code together with a brain started from it.
+
+### Test results (2026-12-23)
+
+| Test | Result |
+|---|---|
+| Unit tests (`pytest linux`) | 72/72 |
+| Routing, 55 spoken commands across every feature, real Qwen, nothing executed (`bench/capabilities.py`) | 55/55 (first run 45/55) |
+| Live actions (`bench/live_system.py`): files, safety refusals, volume, clipboard, app lookup, web, news, NOVA end to end, vision | 34/36. The 2 failures (window list, screenshot) need the log out and in. |
+
+Timings with a free GPU: create a folder 2-19 s (first command warms the cache), question 5.5 s, news briefing 4.5 s, reading a screenshot 13 s; regex-matched commands are instant.
+
+Routing bugs fixed during testing (most likely exist on Windows too): "move X to Y" was stored as a memory note, "delete the folder X" went to the memory forget handler, underscores were turned into spaces, "switch to research mode" started research, "save site.com as name" was saved as a note, "open resume.pdf" had no file search, and WRITE_FILE / SET_MODE / END_SESSION were missing from the intent prompt. Mode switching now works without the HUD.
+
+### Known issues
+
+- **Games slow the brain down.** A game renders on the same RX 6500, so the brain drops from ~480 to ~64 tokens/s (Roblox measured) and calls can time out. Ordinary apps (browser, VS Code, Discord) do not affect it. Regex commands still work instantly. Proposed fix, not built: a game mode that moves the brain to the Vega iGPU while a game uses the RX 6500. NOVA now says "my brain is running too slowly" instead of "not running" when it times out.
+- If the brain starts while a game holds VRAM, part of the model stays in system RAM until the brain is restarted.
+- The free Gemini fallback returns an HTTP error; the configured model name (`gemini-3.5-flash`) is probably wrong.
+- Answers to small talk sometimes mention the user's projects (the 4B model leans on the memory block).
+- Windows-era entries in the context graph still mention `C:\` paths.
 
 ## Next
 
-1. Spike: build whisper.cpp with `GGML_VULKAN` on Fedora (needs Vulkan headers and glslc) and time the candidates.
-2. Run the computer-use-linux setup steps above, then measure tree quality and actions on real apps.
-3. STT benchmark harness + recording script.
-4. openWakeWord "nova" model, Silero VAD, audio state machine.
-5. GNOME Shell extension + D-Bus service.
-6. Own tools (wpctl, playerctl/MPRIS, files, `.desktop` launcher).
-7. MiniLM tier, LLM tier, planner; Playwright MCP / browser-use hand-off.
+Done: whisper.cpp Vulkan build and timings, computer-use-linux setup (log out and in still pending), own tools (volume, files, `.desktop` launcher), Windows brain port, browser-use hand-off logic.
+
+1. Log out and in; verify window list, screenshots, minimise-all, live screen reading.
+2. Floating pill (PyQt under XWayland, Shell extension as fallback).
+3. Game mode (brain on the Vega while a game uses the RX 6500), if wanted.
+4. Voice pipeline: whisper server, Silero VAD, openWakeWord "nova" model, Piper TTS, barge-in with PipeWire echo-cancel.
+5. STT benchmark on the user's recordings (turbo vs large-v3).
+6. Route commander actions through the `nova_linux` risk engine and agent loop; run browser-use for real.
+7. Media control (playerctl/MPRIS is not installed yet).
