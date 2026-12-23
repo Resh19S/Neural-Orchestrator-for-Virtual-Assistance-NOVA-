@@ -56,6 +56,15 @@ def get_volume() -> Optional[int]:
         return None
 
 
+def set_mute(muted: bool) -> bool:
+    """Mute or unmute the default output without changing its level."""
+    try:
+        return _run(["wpctl", "set-mute", _SINK, "1" if muted else "0"]).returncode == 0
+    except Exception as e:
+        logger.error(f"❌ set_mute failed: {e}")
+        return False
+
+
 def set_volume(level: int) -> bool:
     """Set output volume to an absolute level 0-100 (and unmute)."""
     level = max(0, min(100, int(level)))

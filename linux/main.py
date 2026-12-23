@@ -69,7 +69,7 @@ def main() -> None:
     _setup_logging()
     commander = build()
     if len(sys.argv) > 1:
-        r = commander.process(" ".join(sys.argv[1:]))
+        r = commander.handle(" ".join(sys.argv[1:]))
         print(f"🤖 {r.speech_text or r.message}")
         return
     print("🎤 NOVA (text mode) — type a command, 'quit' to exit.")
@@ -84,7 +84,7 @@ def main() -> None:
         if text.lower() in ("quit", "exit"):
             break
         try:
-            r = commander.process(text)
+            r = commander.handle(text)
             print(f"🤖 {r.speech_text or r.message}")
         except Exception as e:
             logger.exception("command failed")

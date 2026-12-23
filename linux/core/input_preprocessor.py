@@ -87,6 +87,9 @@ def _correct_verb_typo(text: str) -> str:
         return text  # already correct, skip
     if len(first) < 3:
         return text  # too short to correct safely
+    from core.spell import is_word
+    if is_word(first):
+        return text  # a real word ("how", "now", "who") is not a misspelled verb
 
     def _edit_distance_1(a: str, b: str) -> bool:
         if abs(len(a) - len(b)) > 1:
@@ -262,6 +265,8 @@ def preprocess(text: str, context_manager=None) -> str:
     # 1. Strip politeness wrappers
     result = _POLITENESS_PREFIX.sub("", result).strip()
     result = _POLITENESS_SUFFIX.sub("", result).strip()
+    from core.casual import strip_fillers
+    result = strip_fillers(result)
 
     # 1b. Correct first-word verb typos from Whisper (e.g. "oprn" → "open")
     corrected = _correct_verb_typo(result)

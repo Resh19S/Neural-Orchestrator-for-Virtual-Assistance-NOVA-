@@ -150,12 +150,32 @@ Hurried typing ("opin oper") and Whisper slips must not cost an LLM call. The ex
 
 The open-anything resolver also gained a known-folder step, so "open nova" opens the folder instead of offering nova.com.
 
+### Casual speech, edge cases and follow-ups (`core/casual.py`, 2026-12-24)
+
+Loose speech is handled locally before routing, ~0 ms:
+
+- **Fillers** are stripped around a command: "uh yo open discord rn", "can you like open my nova folder real quick".
+- **Vague volume**: louder/quieter ±10, "a bit" ±5, "really/way/a lot" ±25, "too loud"/"my ears" down, "I can't hear anything" +20, "all the way up" 100, mute/unmute. `SET_VOLUME` takes `level`, `delta` or `mute`. Questions ("how loud is a jet engine"), "play loud music" and multi-step sentences are left alone.
+- **Bare verbs** ("open", "play") ask back ("Open what, Sir?"); the next short reply completes the command.
+- **Refusals and honest limits**: "close everything" and "delete everything in X" are refused; Wi-Fi, Bluetooth, brightness, reminders, alarms and timers say they are not supported yet. "delete /etc" is refused as protected before any confirmation, and a missing path is reported instead of confirmed.
+- **Dropped names**: when the 4B brain picks the right action but leaves the name empty, it is recovered from the words ("my nova folder" → nova, "the folder I was working in" → current focus project, "lod my dve workspace" → dev).
+- **Conversation history**: `Commander.handle()` (process + record the turn) is now what front ends call. Before this the Linux port recorded no history, so "close it", "and what about france" and "close the second one" could not work. A leading "and" no longer counts as a second action.
+
+Bugs fixed on the way: "delete X" and "remove X" were treated as "forget a memory" (now only "forget X" or "delete the note about X"); the first-word verb fixer turned "how" into "show".
+
+### GPU overheating (2026-12-23)
+
+The laptop powered off at 23:20 with `amdgpu 0000:03:00.0: GPU over temperature range (SW CTF)`: the RX 6500M reached its critical temperature while the routing test ran ~100 brain calls back to back, and the driver shut the system down. NOVA never ran a shutdown command. Measured afterwards: under a brain burst the junction goes from ~70 °C to 100-101 °C (critical 100, emergency 105) within seconds; idle VRAM sits at ~74 °C. The same test on the Vega iGPU (`NOVA_BRAIN_DEVICE=Vulkan0 NOVA_BRAIN_MEM=6G`) peaked at ~81 °C on every sensor, at roughly 2-3× slower answers.
+
+`core/thermal.py` now holds each brain request while any GPU sensor is within 15 °C of its limit (up to 90 s, then NOVA says the card is too hot). This prevents sustained overheating but cannot stop the spike inside a single request; that needs a lower power cap on the card (root) or the brain on the Vega. Undecided.
+
 ### Test results (2026-12-23)
 
 | Test | Result |
 |---|---|
 | Unit tests (`pytest linux`) | 72/72 |
 | Routing, 71 spoken commands across every feature incl. 16 typo'd ones, real Qwen, nothing executed (`bench/capabilities.py`) | 71/71 (first run 45/55 before fixes) |
+| Routing after the casual-speech and edge-case work: 102 cases incl. 23 casual/edge and 9 multi-turn, brain on the Vega (2026-12-24) | 102/102 (100/102 in the full run; the 2 misses were fixed and rechecked singly) |
 | Live actions (`bench/live_system.py`): files, safety refusals, volume, clipboard, app lookup, web, news, NOVA end to end, vision | 34/36. The 2 failures (window list, screenshot) need the log out and in. |
 
 Timings with a free GPU: create a folder 2-19 s (first command warms the cache), question 5.5 s, news briefing 4.5 s, reading a screenshot 13 s; regex-matched commands are instant.
@@ -169,6 +189,8 @@ Routing bugs fixed during testing (most likely exist on Windows too): "move X to
 - The free Gemini fallback returns an HTTP error; the configured model name (`gemini-3.5-flash`) is probably wrong.
 - Answers to small talk sometimes mention the user's projects (the 4B model leans on the memory block).
 - Windows-era entries in the context graph still mention `C:\` paths.
+- **RX 6500M overheats under sustained brain load** (see above). Power cap or Vega brain: undecided.
+- NOVA has no record of which apps you used when ("the app that was open last night"). GNOME's user journal has every app's start and stop times and could provide it.
 
 ## Next
 

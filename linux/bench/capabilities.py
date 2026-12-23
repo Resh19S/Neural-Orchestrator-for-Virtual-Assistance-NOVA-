@@ -17,6 +17,9 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 # (command, accepted actions, optional param check: (key, substring))
+# command may be a list: turns said one after another to the same NOVA; the
+# last turn is checked. Action "REPLY" means NOVA answered without acting;
+# its check substring is looked for in what NOVA said.
 CASES = [
     # apps
     ("open chrome", {"OPEN_APP", "OPEN_URL_SHORTCUT"}, ("app", "chrome")),
@@ -99,6 +102,40 @@ CASES = [
     ("open chrome and search for weather in delhi", {"PLAN", "MULTI"}, None),
     ("create a folder called demo on desktop and open it in vs code", {"PLAN", "MULTI"}, None),
     ("take a screenshot then lower the volume to 10", {"PLAN", "MULTI"}, None),
+    # casual / vague speech
+    ("make it louder", {"SET_VOLUME"}, ("delta", "10")),
+    ("make it really loud", {"SET_VOLUME"}, ("delta", "25")),
+    ("a little quieter", {"SET_VOLUME"}, ("delta", "-5")),
+    ("it's way too loud", {"SET_VOLUME"}, ("delta", "-")),
+    ("i can't hear anything", {"SET_VOLUME"}, ("delta", "20")),
+    ("crank it all the way up", {"SET_VOLUME"}, ("level", "100")),
+    ("mute", {"SET_VOLUME"}, ("mute", "true")),
+    ("unmute the sound", {"SET_VOLUME"}, ("mute", "false")),
+    ("uh yo open discord rn", {"OPEN_APP", "OPEN_URL_SHORTCUT"}, ("app", "discord")),
+    ("can you like open my nova folder real quick", {"OPEN_FOLDER", "FIND_FOLDER"}, ("path", "nova")),
+    ("open the folder i was working in yesterday", {"OPEN_FOLDER", "FIND_FOLDER", "OPEN_IN_VSCODE"}, ("path", "nova")),
+    ("how loud is a jet engine", {"ANSWER", "SEARCH_GOOGLE"}, None),
+    ("play loud music", {"OPEN_YOUTUBE"}, ("query", "music")),
+    ("search older posts on reddit", {"SEARCH_GOOGLE", "OPEN_URL_SEARCH"}, ("query", "older")),
+    ("asdfghjkl", {"UNKNOWN", "ANSWER", "(none)"}, None),
+    # edge cases: refuse, ask back, or say it can't
+    ("open", {"REPLY"}, ("reply", "open what")),
+    ("play", {"REPLY"}, ("reply", "play what")),
+    ("close everything", {"REPLY"}, ("reply", "won't close")),
+    ("delete everything in downloads", {"REPLY"}, ("reply", "won't delete")),
+    ("delete /etc", {"DELETE"}, ("path", "/etc")),
+    ("delete the note about pizza", {"SESSION_MEMORY"}, ("content", "pizza")),
+    ("turn off wifi", {"REPLY"}, ("reply", "wi-fi")),
+    ("remind me to call mom at 5", {"REPLY"}, ("reply", "reminder")),
+    # multi-turn
+    (["open", "discord"], {"OPEN_APP", "OPEN_URL_SHORTCUT"}, ("app", "discord")),
+    (["play", "lofi beats"], {"OPEN_YOUTUBE"}, ("query", "lofi")),
+    (["open", "what is the capital of japan"], {"ANSWER", "REPLY"}, ("reply", "tokyo")),
+    (["open", "never mind"], {"REPLY", "(none)"}, None),
+    (["what is the capital of japan", "and what about france"], {"ANSWER", "REPLY"}, ("reply", "paris")),
+    (["open opera", "close it"], {"CLOSE_APP"}, ("app", "opera")),
+    (["open discord and steam", "actually close the second one"], {"CLOSE_APP"}, ("app", "steam")),
+    (["open nova in vs code", "open it in files too"], {"OPEN_FOLDER"}, ("path", "nova")),
 ]
 
 
@@ -123,20 +160,27 @@ def _run(verbose: bool) -> int:
     calls: list[dict] = []
 
     def fake_dispatch(self, intent, original_text):
-        params = cmod._fix_entity_typos(intent.get("action"), intent.get("parameters", {}))
+        params = cmod._salvage_params(intent.get("action"), intent.get("parameters", {}), original_text)
+        params = cmod._fix_entity_typos(intent.get("action"), params)
         calls.append({**intent, "parameters": params})
+        if intent.get("action") == "ANSWER":  # keep the answer, so follow-ups have real history
+            text = intent.get("response_text", "")
+            return cmod.CommandResult(True, f"Answer: {text}", True, text)
         return cmod.CommandResult(True, f"[stub] {intent.get('action')}", False)
 
     cmod.Commander._dispatch = fake_dispatch
     passed, rows = 0, []
     for text, accept, pcheck in CASES:
-        calls.clear()
         c = nova_main.build(confirm=lambda p: False)
+        turns = text if isinstance(text, list) else [text]
+        text = " → ".join(turns)
         t0 = time.time()
-        try:
-            res = c.process(text)
-        except Exception as e:
-            res = cmod.CommandResult(False, f"EXC {e}", False)
+        for turn in turns:
+            calls.clear()
+            try:
+                res = c.handle(turn)
+            except Exception as e:
+                res = cmod.CommandResult(False, f"EXC {e}", False)
         dt = time.time() - t0
         actions = [i.get("action") for i in calls]
         if len(actions) > 1:
@@ -144,11 +188,14 @@ def _run(verbose: bool) -> int:
         elif actions:
             got = actions[0]
         else:
-            got = "(none)"
+            got = "REPLY" if res.speech_text and not res.message.startswith("EXC") else "(none)"
         ok = got in accept or (actions and actions[0] in accept)
-        if ok and pcheck and len(calls) == 1:
+        if ok and got == "REPLY" and pcheck:
+            ok = pcheck[1] in (res.speech_text or res.message).lower()
+        elif ok and pcheck and len(calls) == 1:
             _key, sub = pcheck  # key is documentation; any parameter may carry it
             val = " ".join(str(v) for v in calls[0].get("parameters", {}).values()).lower()
+            val += " " + str(calls[0].get("response_text", "")).lower()
             ok = sub in val
         passed += bool(ok)
         detail = calls[0].get("parameters", {}) if len(calls) == 1 else actions

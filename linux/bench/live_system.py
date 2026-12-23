@@ -101,7 +101,7 @@ def brain_checks() -> None:
     folder = Path.home() / "Downloads" / tag
 
     def say(text):
-        r = c.process(text)
+        r = c.handle(text)
         return r.speech_text or r.message
     check("NOVA: create folder in downloads", lambda: ((m := say(f"create a folder called {tag} in downloads"))
                                                        and folder.is_dir(), m))

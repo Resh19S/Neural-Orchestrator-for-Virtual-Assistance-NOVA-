@@ -96,6 +96,24 @@ class Commander:
         self._pending_app_url_choice: Optional[tuple[str, str]] = None  # (app_name, fallback_url) — yes=open url, no=ask for path
         self._pending_rich_suggestion: Optional[dict] = None  # intent dict awaiting yes/no from rich_parse suggestion
         self._last_web_answer: tuple[str, str] = ("", "")  # (query, spoken answer) from the last web search
+        self._pending_verb: Optional[str] = None  # "open" said alone — next reply names the object
+
+    def handle(self, command_text: str) -> CommandResult:
+        """
+        process() plus conversation history: what was said and what NOVA did
+        is recorded, so the next turn can refer back to it ("and what about
+        france", "open it", "close that too"). Front ends call this.
+        """
+        result = self.process(command_text)
+        try:
+            if result.needs_speech and result.speech_text:
+                self.context.add_command(command_text, "ANSWER", result.speech_text)
+            else:
+                self.context.add_command(command_text, "success" if result.success else "failed",
+                                         result.message)
+        except Exception as e:
+            logger.debug(f"history not recorded: {e}")
+        return result
 
     def process(self, command_text: str) -> CommandResult:
         """
@@ -126,6 +144,7 @@ class Commander:
             self._pending_overwrite_url  = None
             self._pending_app_url_choice = None
             self._pending_rich_suggestion = None
+            self._pending_verb = None
             return CommandResult(True, "Cancelled", True, "Got it, never mind.")
 
         # ── Pending URL overwrite confirmation ───────────────────────────────────
@@ -427,14 +446,36 @@ class Commander:
                 return CommandResult(success, msg, True, msg)
             return CommandResult(False, "No recent answer to copy", True, "I haven't answered anything yet.")
 
+        # ── Casual speech: bare verbs, vague volume, unsupported features ────
+        # "open" → "Open what?"; the next short reply ("discord") completes it.
+        if self._pending_verb:
+            verb, self._pending_verb = self._pending_verb, None
+            words = text.split()
+            if 0 < len(words) <= 5 and not _try_local_match(text, self._patterns) \
+                    and not re.match(r"^(?:no|nope|nothing|cancel|never\s*mind|what|who|why|how|when|where|"
+                                     r"is|are|do|does|can|could|tell|open|close|launch|start|run|play|search|"
+                                     r"find|delete|remove|show|create|make|set|turn)\b", text, re.I):
+                text = f"{verb} {text}"
+                logger.info(f"✨ completed '{verb}' → '{text}'")
+        from core import casual
+        pre_intent = None
+        casual_hit = casual.route(text)
+        if casual_hit is not None:
+            if "reply" in casual_hit:
+                self._pending_verb = casual_hit.get("ask_verb")
+                return CommandResult(True, casual_hit["reply"], True, casual_hit["reply"])
+            pre_intent = casual_hit
+
         # ── Stage 0: Rich parse — runs FIRST for long conversational inputs.
         # Bypasses regex and fuzzy entirely. These layers are designed for short
         # commands and will misfire on loose natural sentences.
         # Condition: >40 chars AND contains transitional/contextual markers.
         # Short/clean commands (open chrome, search X, run protocol) never match.
-        has_conjunction = bool(re.search(r'\band\b', text, re.IGNORECASE))
+        # A leading "and" ("and what about france") continues the last turn; it is
+        # not a second action, so only an "and" after the first word counts.
+        has_conjunction = bool(re.search(r'\S\s+and\b', text, re.IGNORECASE))
 
-        if _is_rich_command(text):
+        if pre_intent is None and _is_rich_command(text):
             logger.debug(f"Rich parse triggered: '{text[:60]}'")
             context_str = self.context.get_context_string()
             rich = self.llm.rich_parse(text, context_str)
@@ -448,8 +489,8 @@ class Commander:
         # Only runs when the command is short and unambiguous (no pronouns, no context
         # clauses, no narrative words). Everything else goes straight to Gemini which
         # handles natural language, pronouns, and follow-ups correctly.
-        local_intent = None
-        if not has_conjunction and not _needs_gemini(text):
+        local_intent = pre_intent
+        if local_intent is None and not has_conjunction and not _needs_gemini(text):
             local_intent = _try_local_match(text, self._patterns)
             if local_intent is None:
                 # Hurried typing / Whisper slips: fix command words, retry the rules
@@ -534,6 +575,7 @@ class Commander:
         response_text = intent.get("response_text", "")
 
         logger.debug(f"Dispatching action: {action}, params: {params}")
+        params = _salvage_params(action, params, original_text)
         params = _fix_entity_typos(action, params)
         if action in ("DELETE", "CREATE_FOLDER", "CREATE_FILE", "OPEN_FILE", "WRITE_FILE") and params.get("path"):
             params = {**params, "path": _place_path(params["path"])}
@@ -602,7 +644,7 @@ class Commander:
                 return self._do_screenshot()
 
             elif action == "SET_VOLUME":
-                return self._do_set_volume(params.get("level", 50))
+                return self._do_set_volume(params.get("level"), params.get("delta"), params.get("mute"))
 
             elif action == "LOCK":
                 return self._do_lock()
@@ -891,6 +933,15 @@ class Commander:
         if not path:
             return CommandResult(False, "No path to delete", True, "What should I delete?")
 
+        try:
+            resolved = file_manager._validate_path(path)
+        except PermissionError:
+            return CommandResult(False, f"Refused: {path} is protected", True,
+                                 "That's a protected system location, Sir. I won't delete it.")
+        except ValueError:
+            return CommandResult(False, "No path to delete", True, "What should I delete?")
+        if not resolved.exists():
+            return CommandResult(False, f"Not found: {path}", True, f"I can't find {path}, Sir.")
         display = file_manager.get_path_display(path)
         confirmed = self._ask_confirmation(f"Delete {display}?")
         if not confirmed:
@@ -1113,15 +1164,27 @@ class Commander:
             return CommandResult(True, f"Screenshot saved: {filename}", True, f"Screenshot saved. Say 'open it' to view it.")
         return CommandResult(False, "Screenshot failed", True, "Couldn't take a screenshot.")
 
-    def _do_set_volume(self, level) -> CommandResult:
+    def _do_set_volume(self, level=None, delta=None, mute=None) -> CommandResult:
+        """Absolute level, relative change (delta) or mute toggle."""
+        if mute is not None:
+            ok = windows_control.set_mute(bool(mute))
+            msg = ("Muted." if mute else "Sound back on.") if ok else "Couldn't change mute."
+            return CommandResult(ok, msg, not ok, msg if not ok else "")
+        current = windows_control.get_volume()
         try:
-            level = int(level)
+            if delta is not None:
+                level = (current if current is not None else 50) + int(delta)
+            else:
+                level = int(level)
         except (ValueError, TypeError):
-            level = 50
+            return CommandResult(False, "No volume level", True, "What volume should I set, Sir?")
         level = max(0, min(100, level))
-        success = windows_control.set_volume(level)
-        if success:
-            return CommandResult(True, f"Volume set to {level}%")
+        if delta is not None and current == level:
+            edge = "full" if level == 100 else "zero"
+            return CommandResult(True, f"Volume already at {edge}", True, f"It's already at {edge} volume, Sir.")
+        if windows_control.set_volume(level):
+            arrow = "" if current is None else f" ({current}% → {level}%)"
+            return CommandResult(True, f"Volume set to {level}%{arrow}")
         return CommandResult(False, "Volume change failed", True, "Couldn't change the volume.")
 
     def _do_lock(self) -> CommandResult:
@@ -1994,6 +2057,54 @@ def _fix_entity_typos(action: str, params: dict) -> dict:
     return params if fixed == params[spec[0]] else {**params, spec[0]: fixed}
 
 
+_FOLDER_ACTIONS = {"OPEN_FOLDER": "path", "OPEN_IN_VSCODE": "path", "FIND_FOLDER": "name"}
+
+
+def _salvage_params(action: str, params: dict, text: str) -> dict:
+    """
+    The small brain sometimes picks the right action but drops the name.
+    Recover it from the user's words: "open my nova folder real quick" → "nova";
+    "the folder I was working in" → the project NOVA last saw you working on.
+    """
+    t = text or ""
+    named = {"WORKSPACE_LOAD": (r"\b(?:my\s+|the\s+)?([\w\-]+)\s+(?:workspace|setup)\b",
+                                r"\b(?:workspace|setup)\s+([\w\-]+)"),
+             "EXECUTE_PROTOCOL": (r"\b(?:my\s+|the\s+)?([\w\-]+)\s+protocol\b",
+                                  r"\bprotocol\s+([\w\-]+)")}
+    if action in named and not str(params.get("name", "")).strip():
+        stop = ("my", "the", "a", "this", "that", "run", "load", "open", "start", "execute", "launch")
+        words = [w for alt in named[action] for m in re.finditer(alt, t, re.I)
+                 for w in m.groups() if w]
+        word = next((w for w in words if w.lower() not in stop), None)
+        if word:
+            logger.info(f"🧩 '{action}' had no name; recovered '{word}' from the command")
+            return {**params, "name": word}
+        return params
+    key = _FOLDER_ACTIONS.get(action)
+    if not key or (isinstance(params.get(key), str) and params[key].strip()):
+        return params
+    if re.search(r"\b(?:was|been|were)\s+working\s+(?:in|on)\b|\b(?:last|recent|previous)\s+(?:folder|project)\b|"
+                 r"\bmy\s+(?:current\s+)?project\b", t, re.I):
+        try:
+            from core import context_graph as _cg
+            focus = _cg.get_current_focus()
+            name = file_manager.windows_to_linux(focus.get("path", "")) or focus.get("project", "")
+            from pathlib import Path as _P
+            if name and not _P(name).exists():
+                name = focus.get("project", "")
+            if name:
+                logger.info(f"🧩 '{action}' had no {key}; using current focus '{name}'")
+                return {**params, key: name}
+        except Exception as e:
+            logger.debug(f"focus lookup failed: {e}")
+    m = re.search(r"\b(?:my|the|our)\s+([\w\- ]{1,40}?)\s+(?:folder|directory|dir|project)\b", t, re.I) \
+        or re.search(r"\b(?:open|show|find|locate)\s+([\w\-]{2,40})\s+(?:folder|directory)\b", t, re.I)
+    if m and m.group(1).lower() not in ("the", "a", "that", "this", "which"):
+        logger.info(f"🧩 '{action}' had no {key}; recovered '{m.group(1)}' from the command")
+        return {**params, key: m.group(1).strip()}
+    return params
+
+
 def _place_path(path: str) -> str:
     """
     "old_stuff in downloads" → "<Downloads>/old_stuff", "reports on the desktop" →
@@ -2281,11 +2392,14 @@ def _build_patterns() -> list[_PatternEntry]:
         lambda m: {"op": "save", "content": m.group(0).strip()},
     )
     add(
-        r"^(?:forget|delete|remove)\s+(?!(?:the\s+|my\s+|this\s+)?(?:folder|file|directory)\b)"
+        # "forget X" is memory; "delete/remove" only when it names a memory/note
+        r"^forget\s+(?!(?:the\s+|my\s+|this\s+)?(?:folder|file|directory)\b)"
         r"(?!.*\s(?:path|location|app|application|protocol|workspace|url)\s*$)"
-        r"(?:that\s+)?(?:memory|note|fact|preference)?\s*[:\-]?\s*(.+)$",
+        r"(?:that\s+)?(?:memory|note|fact|preference)?\s*[:\-]?\s*(.+)$"
+        r"|^(?:delete|remove)\s+(?:the\s+|that\s+|this\s+|my\s+)?(?:memory|note|fact|preference)"
+        r"\s*(?:about\s+|that\s+)?[:\-]?\s*(.+)$",
         "SESSION_MEMORY",
-        lambda m: {"op": "forget", "content": m.group(1).strip()},
+        lambda m: {"op": "forget", "content": (m.group(1) or m.group(2)).strip()},
     )
     add(
         r"^(?:what\s+do\s+you\s+(?:remember|know)(?:\s+about\s+me)?"
@@ -2724,7 +2838,7 @@ def _build_patterns() -> list[_PatternEntry]:
     # catching plain names like "delete work" that are meant for protocols/memory
     add(
         r"(?:delete|remove)\s+(?:the\s+)?(?:folder|file|directory)\s+(.+)"
-        r"|(?:delete|remove)\s+(.+[/\\].+)",
+        r"|(?:delete|remove)\s+(.*[/\\].*)",
         "DELETE",
         lambda m: {"path": (m.group(1) or m.group(2) or "").strip()},
     )
