@@ -23,9 +23,13 @@ NOVA is moving to the user's Fedora 44 laptop (GNOME 50 on Wayland, Ryzen 5 5600
 | Search / news / research | Bing results + page text + RSS, summarised by Qwen (no browser screenshots) |
 | Entry point | `python3 linux/main.py` (text REPL until the voice pipeline is ported) |
 
-**Status (2026-12-23):** Windows brain ported (commander, memory, protocols, workspaces, quick URLs, context). Windows data migrated (`C:\` → `/mnt/windows`). Tests: unit 72/72, routing 55/55 (`linux/bench/capabilities.py`), live actions 34/36 (`linux/bench/live_system.py`; the 2 failures need one log out and in for the GNOME extension).
+**Status (2026-12-23):** Windows brain ported (commander, memory, protocols, workspaces, quick URLs, context). Windows data migrated (`C:\` → `/mnt/windows`). Tests: unit 72/72, routing 71/71 incl. typos (`linux/bench/capabilities.py`), live actions 34/36 (`linux/bench/live_system.py`; the 2 failures need one log out and in for the GNOME extension).
 
 **Not ported yet:** wake word, voice capture, TTS, the HUD/floating pill.
+
+**Typo tolerance:** `linux/core/spell.py` snaps misspelled app/folder/protocol/workspace names to known ones and retries the regex layer with fixed command words, all locally in ~1 ms ("opin oper" → Opera).
+
+**Memory:** llama-server's RAM prompt cache defaults to 8 GB and caused the out-of-memory kills; `nova-brain` caps it at 768 MB.
 
 **Known issue:** a game on the RX 6500 slows the brain ~7× (it shares the card). Normal apps don't. Proposed: game mode that moves the brain to the Vega.
 

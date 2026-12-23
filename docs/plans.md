@@ -475,7 +475,7 @@ Move NOVA to Fedora Linux (GNOME, Wayland) with a fully local brain, so it costs
 | Step | Status |
 |---|---|
 | Local brain: Qwen3.5 4B on the RX 6500 via llama.cpp Vulkan, with vision | Done |
-| Port the Windows brain (commander, memory, protocols, workspaces, research) | Done — routing 55/55, live 34/36 |
+| Port the Windows brain (commander, memory, protocols, workspaces, research) | Done — routing 71/71 (typos included), live 34/36 |
 | Desktop control via computer-use-linux | Set up; final checks need one log out/in |
 | Browser goals via browser-use, risky goals confirmed twice | Logic written, not run against a real browser yet |
 | Floating pill (PyQt under XWayland, GNOME Shell extension as fallback) | Next |

@@ -78,6 +78,23 @@ CASES = [
     ("be more sarcastic from now on", {"PERSONALITY_CHANGE"}, None),
     ("switch to research mode", {"SET_MODE"}, ("mode", "research")),
     ("that's all for now, thanks", {"END_SESSION", "ANSWER"}, None),
+    # hurried typing / speech slips
+    ("opin oper", {"OPEN_APP", "OPEN_URL_SHORTCUT"}, ("app", "opera")),
+    ("lanch discrod", {"OPEN_APP", "OPEN_URL_SHORTCUT"}, ("app", "discord")),
+    ("opne stem", {"OPEN_APP", "OPEN_URL_SHORTCUT"}, ("app", "steam")),
+    ("clsoe steam", {"CLOSE_APP"}, ("app", "steam")),
+    ("open vscod", {"OPEN_APP", "OPEN_URL_SHORTCUT"}, ("app", "vscode")),
+    ("open calcualtor", {"OPEN_APP", "OPEN_URL_SHORTCUT"}, ("app", "calculator")),
+    ("set volme to 30", {"SET_VOLUME"}, None),
+    ("tkae a screnshot", {"SCREENSHOT"}, None),
+    ("serach for rtx 5060 price", {"SEARCH_GOOGLE"}, ("query", "rtx 5060")),
+    ("ply lofi on youtbe", {"OPEN_YOUTUBE"}, ("query", "lofi")),
+    ("opn my downlods folder", {"OPEN_FOLDER"}, ("path", "downloads")),
+    ("opne dekstop", {"OPEN_FOLDER", "OPEN_URL_SHORTCUT"}, ("path", "desktop")),
+    ("open internhsip in vs code", {"OPEN_IN_VSCODE"}, ("path", "internship")),
+    ("run my mornign protocol", {"EXECUTE_PROTOCOL"}, ("name", "morning")),
+    ("lod my dve workspace", {"WORKSPACE_LOAD"}, ("name", "dev")),
+    ("whats teh capitl of japan", {"ANSWER"}, None),
     # multi-step
     ("open chrome and search for weather in delhi", {"PLAN", "MULTI"}, None),
     ("create a folder called demo on desktop and open it in vs code", {"PLAN", "MULTI"}, None),
@@ -106,7 +123,8 @@ def _run(verbose: bool) -> int:
     calls: list[dict] = []
 
     def fake_dispatch(self, intent, original_text):
-        calls.append(intent)
+        params = cmod._fix_entity_typos(intent.get("action"), intent.get("parameters", {}))
+        calls.append({**intent, "parameters": params})
         return cmod.CommandResult(True, f"[stub] {intent.get('action')}", False)
 
     cmod.Commander._dispatch = fake_dispatch

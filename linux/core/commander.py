@@ -451,6 +451,15 @@ class Commander:
         local_intent = None
         if not has_conjunction and not _needs_gemini(text):
             local_intent = _try_local_match(text, self._patterns)
+            if local_intent is None:
+                # Hurried typing / Whisper slips: fix command words, retry the rules
+                from core import spell
+                fixed_text = spell.fix_words(text)
+                if fixed_text != text:
+                    local_intent = _try_local_match(fixed_text, self._patterns)
+                    if local_intent is not None:
+                        logger.info(f"🔤 typo-fixed command: '{text}' → '{fixed_text}'")
+                        text = fixed_text
             if local_intent is not None and local_intent.get("action") == "ANSWER":
                 local_intent = None  # let LLM fill via two-pass get_intents()
 
@@ -525,6 +534,7 @@ class Commander:
         response_text = intent.get("response_text", "")
 
         logger.debug(f"Dispatching action: {action}, params: {params}")
+        params = _fix_entity_typos(action, params)
         if action in ("DELETE", "CREATE_FOLDER", "CREATE_FILE", "OPEN_FILE", "WRITE_FILE") and params.get("path"):
             params = {**params, "path": _place_path(params["path"])}
 
@@ -1601,6 +1611,13 @@ class Commander:
             if success:
                 return CommandResult(True, f"Opened {name}: {url}", True, f"Opening {name}.")
 
+        # 3b. A known folder — "open nova", "open internship" (learned or XDG alias)
+        place = location_memory.lookup(name) or (
+            str(file_manager._LOCATION_ALIASES[name.lower()]) if name.lower() in file_manager._LOCATION_ALIASES else None)
+        if place and file_manager.open_folder(place):
+            self._last_folder_context = place
+            return CommandResult(True, f"Opened folder: {place}", True, f"Opening {name}.")
+
         # 4. Filesystem search — discovers desktop/store apps not in whitelist.
         #    Only runs after URL lookup fails, so "my github" never reaches here.
         logger.info(f"Searching installed apps for: '{name}'")
@@ -1940,6 +1957,41 @@ _WEB_SERVICE_MAP: dict[str, str] = {
     "discord":        "https://discord.com/app",
     "twitch":         "https://www.twitch.tv",
 }
+
+
+# Which parameter of an action names something NOVA knows, and of what kind
+_ENTITY_PARAMS = {
+    "OPEN_APP": ("app", ("app",)),
+    "CLOSE_APP": ("app", ("app",)),
+    "OPEN_URL_SHORTCUT": ("name", ("app", "url", "place")),
+    "OPEN_FOLDER": ("path", ("place",)),
+    "FIND_FOLDER": ("name", ("place",)),
+    "OPEN_IN_VSCODE": ("path", ("place",)),
+    "LIST_FILES": ("directory", ("place",)),
+    "EXECUTE_PROTOCOL": ("name", ("protocol",)),
+    "WORKSPACE_LOAD": ("name", ("workspace",)),
+}
+
+
+def _fix_entity_typos(action: str, params: dict) -> dict:
+    """Snap a misspelled app/folder/protocol/workspace name to a known one."""
+    if action == "OPEN_YOUTUBE" and isinstance(params.get("query"), str):
+        # "play lofi on youtbe" — drop a (misspelled) trailing "on youtube"
+        m = re.search(r"\s+(?:on|in|from)\s+(\w+)\s*$", params["query"], re.IGNORECASE)
+        if m:
+            from core import spell
+            if m.group(1).lower() == "youtube" or spell.closest(m.group(1), ["youtube"]):
+                params = {**params, "query": params["query"][:m.start()].strip()}
+    spec = _ENTITY_PARAMS.get(action)
+    if not spec or not isinstance(params.get(spec[0]), str) or not params[spec[0]].strip():
+        return params
+    from core import spell
+    try:
+        fixed = spell.fix_name(spec[1], params[spec[0]])
+    except Exception as e:
+        logger.debug(f"typo fix skipped: {e}")
+        return params
+    return params if fixed == params[spec[0]] else {**params, spec[0]: fixed}
 
 
 def _place_path(path: str) -> str:

@@ -42,7 +42,7 @@ NOVA is being ported to Fedora Linux (GNOME on Wayland) in [`linux/`](linux/DESI
 
 | | Status |
 |---|---|
-| Brain (routing, memory, protocols, workspaces, research) | Ported, tested: routing 55/55, live actions 34/36 |
+| Brain (routing, memory, protocols, workspaces, research) | Ported, tested: routing 71/71 (typos included), live actions 34/36 |
 | Apps, files, volume, clipboard, web search, news | Working (`.desktop` apps, `gio`, `wpctl`, `wl-clipboard`) |
 | Desktop control (windows, screenshots, clicks) | computer-use-linux + GNOME extension, final checks pending |
 | Browser goals | browser-use hand-off with double confirmation for risky goals (logic written) |

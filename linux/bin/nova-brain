@@ -9,7 +9,10 @@ MODEL="$NOVA_HOME/models/Qwen3.5-4B-Q4_K_M.gguf"
 MMPROJ="$NOVA_HOME/models/mmproj-Qwen3.5-4B-F16.gguf"
 ARGS=(-m "$MODEL" -dev "${NOVA_BRAIN_DEVICE:-Vulkan1}" -ngl 99
       -c "${NOVA_BRAIN_CTX:-24576}" -np 3 --jinja
-      --host 127.0.0.1 --port "${NOVA_BRAIN_PORT:-8090}" --alias qwen3.5-4b)
+      --host 127.0.0.1 --port "${NOVA_BRAIN_PORT:-8090}" --alias qwen3.5-4b
+      # Saved prompt states live in system RAM; llama.cpp's default (8 GB) ran the
+      # laptop out of memory. 768 MB still holds NOVA's few repeating prompts.
+      --cache-ram "${NOVA_BRAIN_CACHE_MB:-768}")
 # Vision encoder on the CPU: same speed here, and it leaves the 4 GB card some headroom.
 [ -f "$MMPROJ" ] && ARGS+=(--mmproj "$MMPROJ" --no-mmproj-offload)
 # Run in its own memory-capped systemd scope, so if RAM runs out only the brain

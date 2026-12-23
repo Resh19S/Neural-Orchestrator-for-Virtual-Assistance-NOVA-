@@ -139,14 +139,23 @@ The Windows NOVA brain was copied into `linux/` from the latest Windows working 
 
 Not ported yet: wake word, Whisper capture, TTS (voice pipeline), the HUD.
 
-The brain server runs in its own systemd scope capped at 3 GB (`NOVA_BRAIN_MEM`), so if RAM runs out only the brain is killed. On 2026-12-23 the OOM killer took out VS Code together with a brain started from it.
+The brain server runs in its own systemd scope capped at 3 GB (`NOVA_BRAIN_MEM`), so if RAM runs out only the brain is killed. **Root cause of the out-of-memory kills (2026-12-23):** llama-server keeps saved prompt states in system RAM, up to 8 GB by default (`--cache-ram`). It filled RAM and took VS Code down, then hit the 3 GB cap. `nova-brain` now passes `--cache-ram 768` (`NOVA_BRAIN_CACHE_MB`); the brain's real memory then levels off at ~1.6 GB over 500+ requests.
+
+### Typo tolerance (`core/spell.py`)
+
+Hurried typing ("opin oper") and Whisper slips must not cost an LLM call. The existing first-verb fixer already turned "opin" into "open"; names were the gap ("oper", "discrod", "mornign", and "stem" even opened System Monitor). Two local layers, ~1 ms:
+
+1. **Name snapping** in `_dispatch`: the target of OPEN_APP, CLOSE_APP, OPEN_URL_SHORTCUT, OPEN_FOLDER, FIND_FOLDER, OPEN_IN_VSCODE, LIST_FILES, EXECUTE_PROTOCOL and WORKSPACE_LOAD is matched against everything NOVA knows of that kind (installed apps and aliases, XDG folders and learned locations, protocols, workspaces, saved URLs). Exact names pass through; otherwise the unique closest name within 1 edit (2 for 8+ letters, adjacent swaps count as one) wins. Ties prefer the same first letter, then a real dictionary word (a learned misspelling "downlaods" loses to "downloads").
+2. **Whole-command retry**: if no regex matches, misspelled command words are fixed ("set volme to 30") and the regex layer is tried once more before the LLM. Real English words (`/usr/share/dict/words`) are never changed, so "older" does not become "folder".
+
+The open-anything resolver also gained a known-folder step, so "open nova" opens the folder instead of offering nova.com.
 
 ### Test results (2026-12-23)
 
 | Test | Result |
 |---|---|
 | Unit tests (`pytest linux`) | 72/72 |
-| Routing, 55 spoken commands across every feature, real Qwen, nothing executed (`bench/capabilities.py`) | 55/55 (first run 45/55) |
+| Routing, 71 spoken commands across every feature incl. 16 typo'd ones, real Qwen, nothing executed (`bench/capabilities.py`) | 71/71 (first run 45/55 before fixes) |
 | Live actions (`bench/live_system.py`): files, safety refusals, volume, clipboard, app lookup, web, news, NOVA end to end, vision | 34/36. The 2 failures (window list, screenshot) need the log out and in. |
 
 Timings with a free GPU: create a folder 2-19 s (first command warms the cache), question 5.5 s, news briefing 4.5 s, reading a screenshot 13 s; regex-matched commands are instant.
