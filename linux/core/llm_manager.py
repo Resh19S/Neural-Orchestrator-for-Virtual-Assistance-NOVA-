@@ -184,7 +184,7 @@ class LocalBackend:
 
     def chat(self, system: str, user: str, *, think: bool = False, json_mode: bool = False,
              max_tokens: int = 512, images: Optional[list[bytes]] = None,
-             temperature: float = 0.2) -> Optional[str]:
+             temperature: float = 0.2, schema: Optional[dict] = None) -> Optional[str]:
         """One chat completion. Returns the reply text, or None on failure."""
         content: object = user
         if images:
@@ -198,7 +198,9 @@ class LocalBackend:
             "chat_template_kwargs": {"enable_thinking": think},
             "cache_prompt": True,
         }
-        if json_mode:
+        if schema:      # grammar-enforced: the reply cannot break the schema
+            body["response_format"] = {"type": "json_schema", "json_schema": {"name": "reply", "strict": True, "schema": schema}}
+        elif json_mode:
             body["response_format"] = {"type": "json_object"}
         from core import thermal
         if not thermal.wait_until_cool():
@@ -337,6 +339,12 @@ class LLMManager:
                 return out
         self.last_backend = "none"
         return None
+
+    def next_step(self, system: str, user: str, schema: dict) -> Optional[str]:
+        """One agent decision, forced into `schema`. Local only: its context can hold file contents."""
+        if not self.local.is_available():
+            return None
+        return self.local.chat(system, user, schema=schema, max_tokens=900, temperature=0.1)
 
     def set_backend(self, backend: str) -> None:
         """'local' (default), 'auto' (same: local then capped cloud) or 'cloud' (testing only)."""

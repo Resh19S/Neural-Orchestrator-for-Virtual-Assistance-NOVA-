@@ -7,9 +7,9 @@ A Windows voice-activated desktop automation assistant. The user speaks a comman
 
 ---
 
-## Linux Port — In Progress (branch `nova-linux-browser`)
+## Linux Port — In Progress (branch `claude/nova-linux-advanced-1766200000`)
 
-> **Picking up work? Read [`docs/plans_linux.md`](docs/plans_linux.md) first:** the vision, what is done, what is next, and the rules.
+> **Picking up work? Read [`docs/plans_linux.md`](docs/plans_linux.md) first:** the vision, what is done, what is next, and the rules. Newest work: the general planner (`linux/core/tools.py`, `linux/core/agent.py`) is written but not tested or connected yet.
 
 NOVA is moving to the user's Fedora 44 laptop (GNOME 50 on Wayland, Ryzen 5 5600H, 14 GB RAM, RX 6500M 4 GB + Vega iGPU). **Everything Linux-only lives in `linux/`**; the Windows code described in the rest of this file is unchanged and is the reference. Full design, benchmarks and test results: `linux/DESIGN.md`.
 

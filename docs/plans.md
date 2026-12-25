@@ -468,7 +468,7 @@ User: "which of my projects haven't been touched in a month?"
 
 **Unlocks:** Any "NOVA can't do X because it can't see Y" problem becomes "register a tool for Y" — one file change.
 
-## Phase L — Linux Port *(in progress, branch `nova-linux-browser`)*
+## Phase L — Linux Port *(in progress, branch `claude/nova-linux-advanced-1766200000`)*
 
 > The current plan is in [`plans_linux.md`](plans_linux.md).
 
