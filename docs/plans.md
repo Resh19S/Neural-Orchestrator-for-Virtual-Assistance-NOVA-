@@ -470,6 +470,8 @@ User: "which of my projects haven't been touched in a month?"
 
 ## Phase L — Linux Port *(in progress, branch `nova-linux-browser`)*
 
+> The current plan is in [`plans_linux.md`](plans_linux.md).
+
 Move NOVA to Fedora Linux (GNOME, Wayland) with a fully local brain, so it costs nothing to run. Full design and test results: `linux/DESIGN.md`.
 
 | Step | Status |

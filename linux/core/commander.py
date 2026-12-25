@@ -96,6 +96,7 @@ class Commander:
         self._pending_app_url_choice: Optional[tuple[str, str]] = None  # (app_name, fallback_url) — yes=open url, no=ask for path
         self._pending_rich_suggestion: Optional[dict] = None  # intent dict awaiting yes/no from rich_parse suggestion
         self._last_web_answer: tuple[str, str] = ("", "")  # (query, spoken answer) from the last web search
+        self._pending_habit: Optional[dict] = None  # habit offer awaiting yes/no (core/habits.py)
         self._pending_verb: Optional[str] = None  # "open" said alone — next reply names the object
 
     def handle(self, command_text: str) -> CommandResult:
@@ -145,6 +146,7 @@ class Commander:
             self._pending_app_url_choice = None
             self._pending_rich_suggestion = None
             self._pending_verb = None
+            self._pending_habit = None
             return CommandResult(True, "Cancelled", True, "Got it, never mind.")
 
         # ── Pending URL overwrite confirmation ───────────────────────────────────
@@ -164,6 +166,13 @@ class Commander:
                 return CommandResult(True, msg, True, msg)
             return CommandResult(True, "Awaiting confirmation", True,
                 f"Say 'yes' to overwrite, or 'no' to keep the existing URL for '{name}'.")
+
+        # ── Habit offer: yes/no, or anything else to ignore it ────────────────
+        if self._pending_habit:
+            offer, self._pending_habit = self._pending_habit, None
+            answer = self._answer_habit(offer, text)
+            if answer is not None:
+                return answer
 
         # ── Pending suggestion: user said yes/no to startup suggestion ────────
         if self._pending_suggestions:
@@ -400,6 +409,9 @@ class Commander:
             r"what'?s\s+up|howdy|yo|nova)\b",
             text, re.IGNORECASE
         ):
+            offer = self._habit_offer()
+            if offer:
+                return CommandResult(True, "Habit offer", True, f"Hello, Sir. {offer}")
             suggestions = self.tracker.get_startup_suggestion()
             if suggestions:
                 self._pending_suggestions = suggestions
@@ -457,9 +469,19 @@ class Commander:
                                      r"find|delete|remove|show|create|make|set|turn)\b", text, re.I):
                 text = f"{verb} {text}"
                 logger.info(f"✨ completed '{verb}' → '{text}'")
-        from core import casual
+        from core import app_history, casual, health
         pre_intent = None
         casual_hit = casual.route(text)
+        if casual_hit is None and len(app_history.clauses(text)) == 1:
+            # "what was open last night", "open the app I was using yesterday"
+            history = app_history.parse_query(text)
+            topic = None if history else health.parse_query(text)
+            if topic:
+                casual_hit = {"action": "SYSTEM_HEALTH", "parameters": {"topic": topic},
+                              "needs_response": False, "response_text": ""}
+            if history:
+                casual_hit = {"action": "APP_HISTORY", "parameters": history,
+                              "needs_response": False, "response_text": ""}
         if casual_hit is not None:
             if "reply" in casual_hit:
                 self._pending_verb = casual_hit.get("ask_verb")
@@ -553,7 +575,7 @@ class Commander:
                 params = intent.get("parameters", {})
                 if action not in ("ANSWER", "UNKNOWN", "END_SESSION", "PLAN", "READ_SCREEN", "READ_NEWS",
                                   "EXECUTE_PROTOCOL", "SAVE_PROTOCOL", "LIST_PROTOCOLS", "CLEAR_STARTUP",
-                                  "RESEARCH", "WRITE_FILE", "SESSION_MEMORY"):
+                                  "RESEARCH", "WRITE_FILE", "SESSION_MEMORY", "APP_HISTORY", "SYSTEM_HEALTH"):
                     self.tracker.record(action, params)
             if not r.success:
                 break
@@ -569,6 +591,8 @@ class Commander:
         Route intent to the correct system_control function.
         Wraps every call so failures return CommandResult instead of raising.
         """
+        from core import app_history
+        intent = app_history.rescue_intent(intent, original_text)
         action = intent.get("action", "UNKNOWN")
         params = intent.get("parameters", {})
         needs_response = intent.get("needs_response", False)
@@ -579,6 +603,16 @@ class Commander:
         params = _fix_entity_typos(action, params)
         if action in ("DELETE", "CREATE_FOLDER", "CREATE_FILE", "OPEN_FILE", "WRITE_FILE") and params.get("path"):
             params = {**params, "path": _place_path(params["path"])}
+
+        from core import safety
+        verdict = safety.check(action, params)
+        if verdict:
+            kind, message = verdict
+            if kind == "block":
+                logger.warning(f"⚠️  blocked {action}: {message}")
+                return CommandResult(False, f"Blocked: {message}", True, message)
+            if not self._ask_confirmation(message):
+                return CommandResult(False, f"Cancelled: {message}", True, "Okay, I left it as it was.")
 
         try:
             if action == "OPEN_APP":
@@ -745,6 +779,14 @@ class Commander:
                     keyword=params.get("keyword", ""),
                     search_type=params.get("search_type", ""),
                 )
+
+            elif action == "SYSTEM_HEALTH":
+                from core import health
+                msg = health.report(params.get("topic") or "all")
+                return CommandResult(True, msg, True, msg)
+
+            elif action == "APP_HISTORY":
+                return self._do_app_history(params, original_text)
 
             elif action == "PERSONALITY_CHANGE":
                 return self._do_personality_change(
@@ -949,7 +991,7 @@ class Commander:
 
         success = file_manager.delete_file_or_folder(path)
         if success:
-            return CommandResult(True, f"Deleted: {display}")
+            return CommandResult(True, f"Deleted: {display} (it's in the Trash)")
         return CommandResult(False, f"Failed to delete: {display}", True, f"Couldn't delete {path}.")
 
     def _do_move_file(self, src: str, dst: str) -> CommandResult:
@@ -1745,6 +1787,93 @@ class Commander:
         else:
             msg = search_history.summarise_recent(10, search_type)
         return CommandResult(True, msg, True, msg)
+
+    # ── Habits (learned routines) ─────────────────────────────────────────────
+
+    def _habit_offer(self) -> str:
+        """Text of a habit suggestion that fits right now, or "". Waits for yes/no."""
+        from core import habits
+        try:
+            offer = habits.suggestion()
+        except Exception as e:
+            logger.warning(f"⚠️  habits unavailable: {e}")
+            return ""
+        if not offer:
+            return ""
+        habits.mark_offered(offer)
+        self._pending_habit = offer
+        return offer["text"]
+
+    def _answer_habit(self, offer: dict, text: str) -> Optional[CommandResult]:
+        """Reply to a habit offer. None if the user said something unrelated."""
+        from core import habits
+        yes = re.match(r"^(?:yes|yeah|yep|yup|sure|ok(?:ay)?|do\s+it|go\s+ahead|make\s+it|run\s+it)\b", text, re.IGNORECASE)
+        no = re.match(r"^(?:no|nope|nah|not\s+now|skip|don'?t)\b", text, re.IGNORECASE)
+        if not yes and not no:
+            return None
+        habits.answered(offer, bool(yes))
+        if no:
+            msg = "Okay, I'll drop it." if offer["kind"] == "create" else "Okay, not today."
+            return CommandResult(True, msg, True, msg)
+        if offer["kind"] == "run":
+            return self._dispatch({"action": "EXECUTE_PROTOCOL", "parameters": {"name": offer["protocol"]}}, text)
+        named = re.search(r"\b(?:call(?:ed)?|name(?:d)?)\s+(?:it\s+)?(.+?)[.!]*$", text, re.IGNORECASE)
+        name = habits.accept(offer, named.group(1) if named else "")
+        msg = (f"Done. I'll offer the {name} protocol around that time, or say 'run {name} protocol' whenever you like."
+               if name else "I couldn't save that protocol, Sir.")
+        return CommandResult(bool(name), msg, True, msg)
+
+    def startup_message(self) -> str:
+        """What NOVA says when it starts: greeting, any health problem, a habit offer."""
+        from datetime import datetime
+        from core import health
+        hour = datetime.now().hour
+        part = "morning" if 5 <= hour < 12 else "afternoon" if 12 <= hour < 17 else "evening"
+        try:
+            issues = [text for _, text in health.warnings(health.read())]
+        except Exception as e:
+            logger.warning(f"⚠️  health check failed: {e}")
+            issues = []
+        return " ".join([f"Good {part}, Sir.", *issues, self._habit_offer()]).strip()
+
+    # ── App history (GNOME's journal) ─────────────────────────────────────────
+
+    def _do_app_history(self, params: dict, original_text: str = "") -> CommandResult:
+        """Answer questions about past apps, or reopen them ("the app from last night")."""
+        from core import app_history as ah
+        op, when, app = params.get("op", "list"), params.get("when", ""), params.get("app", "")
+        if op != "open":
+            msg = ah.answer(op, when, app)
+            return CommandResult(True, msg, True, msg)
+
+        data = ah.sessions()
+        if when == "just closed":
+            closed = [s for s in data if s.end is not None and s.seconds() >= ah.MIN_SESSION_S]
+            found = [max(closed, key=lambda s: s.end)] if closed else []
+        else:
+            found = [s for s, _ in ah.select(when, data=data)]
+        if not found:
+            msg = ah.answer("list", when, data=data)
+            return CommandResult(False, msg, True, msg)
+
+        # Skip what is already running, and apps opened by another part of this command
+        running = {s.app_id for s in data if s.end is None}
+        others = " ".join(c for c in ah.clauses(original_text) if not ah.parse_query(c))
+        if re.search(r"\b(?:vs\s*code|vscode)\b", others, re.IGNORECASE):
+            running.add("com.microsoft.VSCode")
+        missing = [s.app_id for s in found if s.app_id not in running]
+        if not missing:
+            msg = f"{ah._join([ah.label(s.app_id) for s in found[:4]])} {'is' if len(found) == 1 else 'are'} already open, Sir."
+            return CommandResult(True, msg, True, msg)
+        names = [ah.label(a) for a in missing[:6]]
+        if len(missing) > 1 and not params.get("many"):
+            self._pending_verb = "open"  # the next short reply ("discord") picks one
+            msg = f"You had {ah._join(names)} open {when}. Which one, Sir?"
+            return CommandResult(True, msg, True, msg)
+        opened = [n for n, a in zip(names, missing) if apps.launch_id(a)]
+        if not opened:
+            return CommandResult(False, "Could not reopen", True, f"I couldn't open {ah._join(names)}, Sir.")
+        return CommandResult(True, f"Opened {ah._join(opened)}")
 
     # ── Personality change handler ────────────────────────────────────────────
 

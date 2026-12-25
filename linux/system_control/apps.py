@@ -30,6 +30,7 @@ APP_REGISTRY: dict[str, str] = {
     "vscode": "com.microsoft.VSCode", "vs code": "com.microsoft.VSCode", "code": "com.microsoft.VSCode",
     "visual studio code": "com.microsoft.VSCode",
     "explorer": "org.gnome.Nautilus", "file explorer": "org.gnome.Nautilus", "file manager": "org.gnome.Nautilus",
+    "roblox": "org.vinegarhq.Sober",
     "files": "org.gnome.Nautilus", "nautilus": "org.gnome.Nautilus",
     "notepad": "org.gnome.TextEditor", "text editor": "org.gnome.TextEditor", "gedit": "org.gnome.TextEditor",
     "calculator": "org.gnome.Calculator", "calc": "org.gnome.Calculator",
@@ -89,6 +90,12 @@ def open_app(name: str) -> bool:
         logger.warning(f"⚠️  App not installed: '{name}'")
         return False
     return de.launch(app)
+
+
+def launch_id(app_id: str) -> bool:
+    """Launch an app by its desktop id (exact, no name matching)."""
+    app = de.all_apps().get(app_id)
+    return de.launch(app) if app else False
 
 
 def find_app_exe(name: str) -> Optional[str]:

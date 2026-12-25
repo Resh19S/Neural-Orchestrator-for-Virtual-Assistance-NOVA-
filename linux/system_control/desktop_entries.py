@@ -10,7 +10,9 @@ import configparser
 import logging
 import os
 import re
+import shutil
 import subprocess
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
@@ -108,6 +110,20 @@ def find(name: str) -> Optional[DesktopApp]:
     return scored[0][1]
 
 
+def _in_own_unit(app_id: str, cmd: list[str]) -> list[str]:
+    """
+    Run cmd in its own systemd scope, named the way GNOME names app units. Without
+    it the app would live inside NOVA's (or the terminal's) unit: missing from the
+    app history, and killed together with NOVA.
+    """
+    if not shutil.which("systemd-run"):
+        return cmd
+    escaped = app_id.replace("-", "\\x2d")
+    return ["systemd-run", "--user", "--scope", "--quiet", "--collect",
+            f"--unit=app-nova-{escaped}-{time.time_ns() // 1_000_000}.scope",
+            "--description=Application launched by nova", *cmd]
+
+
 def launch(app: DesktopApp, args: Optional[list[str]] = None) -> bool:
     """Start an app detached from NOVA."""
     try:
@@ -119,7 +135,7 @@ def launch(app: DesktopApp, args: Optional[list[str]] = None) -> bool:
                 cmd = [*exe, *args]
         else:
             cmd = ["gtk-launch", app.id]
-        subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        subprocess.Popen(_in_own_unit(app.id, cmd), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         logger.info(f"✅ launched {app.name} ({app.id})")
         return True
     except Exception as e:

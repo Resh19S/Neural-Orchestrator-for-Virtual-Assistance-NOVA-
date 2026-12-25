@@ -286,9 +286,11 @@ print("❌ Error: Could not open application")
 - **Keep it simple** - don't over-complicate the architecture
 
 ## Linux Port (`linux/`)
-NOVA is being ported to Fedora 44 / GNOME 50 on Wayland. Read `linux/DESIGN.md` and the "Linux Port" section of `CONTEXT.md` first.
+NOVA is being ported to Fedora 44 / GNOME 50 on Wayland. Read `docs/plans_linux.md` (vision, status, next steps), `linux/DESIGN.md` and the "Linux Port" section of `CONTEXT.md` first.
 - Put all Linux-only code in `linux/`. Leave the Windows code in the repo root unchanged.
 - Brain: local Qwen3.5 4B via llama.cpp (`linux/bin/nova-brain`, port 8090). Gemini only through the **free-tier key**, capped; never read the prepaid key.
 - Desktop control: computer-use-linux over MCP (`linux/system_control/cul.py`). Apps from `.desktop` entries, files via `gio`, volume via `wpctl`, clipboard via `wl-clipboard`.
+- Front ends call `Commander.handle()` (records the turn), not `process()`.
+- Never run long brain tests on the RX 6500 (it overheats and powers the laptop off): start the brain with `NOVA_BRAIN_DEVICE=Vulkan0 NOVA_BRAIN_MEM=6G`.
 - Tests: `pytest linux` (unit), `python3 linux/bench/capabilities.py` (routing, nothing executed), `python3 linux/bench/live_system.py` (real, reversible actions).
 - The user pushes to GitHub manually; commit locally.

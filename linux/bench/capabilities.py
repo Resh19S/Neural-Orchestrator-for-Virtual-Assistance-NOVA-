@@ -127,6 +127,15 @@ CASES = [
     ("delete the note about pizza", {"SESSION_MEMORY"}, ("content", "pizza")),
     ("turn off wifi", {"REPLY"}, ("reply", "wi-fi")),
     ("remind me to call mom at 5", {"REPLY"}, ("reply", "reminder")),
+    # app history (GNOME's journal)
+    ("open the app that was open last night", {"APP_HISTORY"}, ("op", "open")),
+    ("open nova in vscode and also open the app that was open last night", {"MULTI"}, ("when", "last night")),
+    ("what was i using before the restart", {"APP_HISTORY"}, ("when", "restart")),
+    ("how long was i on roblox yesterday", {"APP_HISTORY"}, ("op", "duration")),
+    ("when did i last open discord", {"APP_HISTORY"}, ("op", "last")),
+    ("yo what did i have running last night bro", {"APP_HISTORY"}, ("op", "list")),
+    ("bring back whatever i had open before the reboot", {"APP_HISTORY"}, ("op", "open")),
+    ("what did i search for yesterday", {"SEARCH_HISTORY_QUERY"}, None),
     # multi-turn
     (["open", "discord"], {"OPEN_APP", "OPEN_URL_SHORTCUT"}, ("app", "discord")),
     (["play", "lofi beats"], {"OPEN_YOUTUBE"}, ("query", "lofi")),
@@ -155,11 +164,12 @@ def _run(verbose: bool) -> int:
     import logging
     logging.basicConfig(level=logging.ERROR)
     import main as nova_main
-    from core import commander as cmod
+    from core import app_history, commander as cmod
 
     calls: list[dict] = []
 
     def fake_dispatch(self, intent, original_text):
+        intent = app_history.rescue_intent(intent, original_text)
         params = cmod._salvage_params(intent.get("action"), intent.get("parameters", {}), original_text)
         params = cmod._fix_entity_typos(intent.get("action"), params)
         calls.append({**intent, "parameters": params})
@@ -197,6 +207,8 @@ def _run(verbose: bool) -> int:
             val = " ".join(str(v) for v in calls[0].get("parameters", {}).values()).lower()
             val += " " + str(calls[0].get("response_text", "")).lower()
             ok = sub in val
+        elif ok and pcheck and len(calls) > 1:  # several actions: any one may carry it
+            ok = any(pcheck[1] in str(v).lower() for i in calls for v in i.get("parameters", {}).values())
         passed += bool(ok)
         detail = calls[0].get("parameters", {}) if len(calls) == 1 else actions
         rows.append((ok, dt, text, got, detail, res.message))

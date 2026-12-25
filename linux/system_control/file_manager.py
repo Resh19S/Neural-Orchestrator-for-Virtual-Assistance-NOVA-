@@ -215,7 +215,7 @@ def create_file(path_str: str, content: str = "") -> bool:
 
 def delete_file_or_folder(path_str: str) -> bool:
     """
-    Delete a file or directory.
+    Move a file or directory to the Trash.
     Confirmation is handled by commander.py before this is called.
 
     Args:
@@ -234,16 +234,13 @@ def delete_file_or_folder(path_str: str) -> bool:
             logger.error(f"❌ refusing to delete a top-level folder: {path}")
             return False
 
-        if path.is_file():
-            path.unlink()
-            logger.info(f"Deleted file: {path}")
-        elif path.is_dir():
-            shutil.rmtree(path)
-            logger.info(f"Deleted folder: {path}")
-        else:
-            logger.warning(f"Unknown file type at: {path}")
+        # Trash, never a permanent delete: a misheard name must stay recoverable
+        import subprocess
+        r = subprocess.run(["gio", "trash", "--", str(path)], capture_output=True, text=True, timeout=60)
+        if r.returncode != 0:
+            logger.error(f"❌ could not move to Trash: {path}: {r.stderr.strip()}")
             return False
-
+        logger.info(f"✅ moved to Trash: {path}")
         return True
 
     except PermissionError as e:

@@ -130,6 +130,7 @@ class BehaviorTracker:
             suggestions.append({
                 "action": action,
                 "params": json.loads(params_json),
+                "parameters": json.loads(params_json),  # the key Commander._dispatch reads
             })
 
         return suggestions if suggestions else None

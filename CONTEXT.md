@@ -9,6 +9,8 @@ A Windows voice-activated desktop automation assistant. The user speaks a comman
 
 ## Linux Port — In Progress (branch `nova-linux-browser`)
 
+> **Picking up work? Read [`docs/plans_linux.md`](docs/plans_linux.md) first:** the vision, what is done, what is next, and the rules.
+
 NOVA is moving to the user's Fedora 44 laptop (GNOME 50 on Wayland, Ryzen 5 5600H, 14 GB RAM, RX 6500M 4 GB + Vega iGPU). **Everything Linux-only lives in `linux/`**; the Windows code described in the rest of this file is unchanged and is the reference. Full design, benchmarks and test results: `linux/DESIGN.md`.
 
 **Why:** Gemini became prepaid (~500 INR/month), which is too expensive. The Linux build uses a **local model**, and Gemini only as a free-tier fallback (max 40 calls/day). The prepaid key is never read on Linux.
@@ -23,15 +25,29 @@ NOVA is moving to the user's Fedora 44 laptop (GNOME 50 on Wayland, Ryzen 5 5600
 | Search / news / research | Bing results + page text + RSS, summarised by Qwen (no browser screenshots) |
 | Entry point | `python3 linux/main.py` (text REPL until the voice pipeline is ported) |
 
-**Status (2026-12-23):** Windows brain ported (commander, memory, protocols, workspaces, quick URLs, context). Windows data migrated (`C:\` → `/mnt/windows`). Tests: unit 72/72, routing 71/71 incl. typos (`linux/bench/capabilities.py`), live actions 34/36 (`linux/bench/live_system.py`; the 2 failures need one log out and in for the GNOME extension).
+**Status (2026-12-25):** Windows brain ported (commander, memory, protocols, workspaces, quick URLs, context). Windows data migrated (`C:\` → `/mnt/windows`). Tests: unit 129/129, routing 109/110 (`linux/bench/capabilities.py`, on the Vega; the miss was a timeout on the first call), live actions 34/36 (`linux/bench/live_system.py`; the 2 failures need one log out and in for the GNOME extension).
 
 **Not ported yet:** wake word, voice capture, TTS, the HUD/floating pill.
 
 **Typo tolerance:** `linux/core/spell.py` snaps misspelled app/folder/protocol/workspace names to known ones and retries the regex layer with fixed command words, all locally in ~1 ms ("opin oper" → Opera).
 
+**Casual speech** (`linux/core/casual.py`): fillers stripped ("uh yo open discord rn"), vague volume ("make it really loud"), bare verbs ask back ("open" → "Open what?"), honest "can't do that yet" for Wi-Fi / Bluetooth / brightness / reminders, refusals for "close everything" and bulk delete.
+
+**Conversation history:** front ends must call `Commander.handle()`, not `process()`. `handle()` records the turn; without it "close it" and "and what about france" cannot work.
+
+**App history** (`linux/core/app_history.py`): GNOME runs each app in its own systemd unit, and the user journal keeps every start and stop. NOVA reads that live (nothing copied): "what was I using last night", "how long was I on roblox yesterday", "when did I last open discord", "what do I usually open", "open the app that was open last night", "reopen everything I had open before the restart". Several candidates → NOVA asks which. "Open" means running, not in front: a background Discord counts. Files opened from the Files app (e.g. LibreOffice) are logged under Files.
+
+**Habits** (`linux/core/habits.py`): apps opened together around the same time on 4 of the last 7 days → NOVA suggests a protocol. Yes saves it and NOVA offers it at that hour from then on; no is respected for 30 days; three refused offers in a row stop it. Shown at start-up and on "hi".
+
+**System health** (`linux/core/health.py`): "how's my battery", "how hot is my laptop", "why is my laptop slow", "check my system". A background check sends a desktop notification for low battery, heat, full memory or a full disk.
+
+**Safety gate** (`linux/core/safety.py`): every action passes it, including protocols and plans. Blocks keys and login files, asks before overwriting files or deleting protocols and workspaces. Deleting now moves to the Trash.
+
 **Memory:** llama-server's RAM prompt cache defaults to 8 GB and caused the out-of-memory kills; `nova-brain` caps it at 768 MB.
 
 **Known issue:** a game on the RX 6500 slows the brain ~7× (it shares the card). Normal apps don't. Proposed: game mode that moves the brain to the Vega.
+
+**GPU heat (undecided, do not build yet):** the RX 6500M goes from 70 to 100 °C within one brain burst; on 2026-12-23 a long test made the driver power the laptop off. `core/thermal.py` pauses between requests, which is not enough on its own. **Never run a long brain test on the RX 6500**; use `NOVA_BRAIN_DEVICE=Vulkan0 NOVA_BRAIN_MEM=6G linux/bin/nova-brain` (Vega, about 81 °C peak, 2-3× slower). The user wants more ideas before choosing.
 
 **Routing fixes found by the Linux tests** (likely also present on Windows): imperative "move X to Y" was stored as a location memory; "delete the folder X" hit the memory-forget pattern; underscores became spaces in names; "switch to research mode" started research; "save site.com as name" became a note; WRITE_FILE / SET_MODE / END_SESSION were missing from the intent prompt.
 
@@ -615,7 +631,7 @@ gemini_api_key_fallback: <free-tier key>
 ---
 
 ## Next: Planned / In Progress
-- **Linux port** (`linux/`) — log out/in to finish desktop tests → floating pill (PyQt under XWayland) → game mode → voice pipeline (whisper, Silero VAD, openWakeWord, Piper)
+- **Linux port** (`linux/`) — see `docs/plans_linux.md`: building blocks → planner loop → better 4B brain → GPU heat → floating pill → voice
 - **Sequence pattern learning (Phase B)** — NOVA learns co-occurrence habits, suggests proactively
 - **Terminal execution (Phase A)** — run commands in Windows Terminal, read output back
 - **Context graph hardening** — multi-clause noise (multiple side-effects in one preamble)

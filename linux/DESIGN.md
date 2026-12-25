@@ -163,6 +163,22 @@ Loose speech is handled locally before routing, ~0 ms:
 
 Bugs fixed on the way: "delete X" and "remove X" were treated as "forget a memory" (now only "forget X" or "delete the note about X"); the first-word verb fixer turned "how" into "show".
 
+### App history (`core/app_history.py`, 2026-12-25)
+
+Source: the systemd user journal, read on demand (about 0.2 s, cached 5 s). No copy is kept.
+
+- **Units.** `app-gnome-<id>-N.scope` (GNOME Shell launch, names the launcher), `app-flatpak-<id>-N.scope` (the Flatpak itself), `app-<id>-N.scope`, `dbus-:1.x-<id>@N.service` (Files, Terminal). Only ids with a visible `.desktop` entry count. Units of one app that overlap or sit within 60 s merge into one session.
+- **Ends.** "Stopped" or "Consumed ..." ends a unit. Small helpers leave no end record: in the current boot they are checked against `systemctl --user list-units`, in a cleanly closed boot they count as zero length. After a crash or power loss the app ends at the boot's last log line.
+- **NOVA's own launches** now run in `app-nova-<id>-N.scope` (`desktop_entries._in_own_unit`), so they are logged and do not die with NOVA.
+- **Time phrases.** A day starts at 5 AM, so 2 AM still belongs to the evening before. "Last night" is 6 PM to 5 AM. "Before the restart" means the apps still open when the previous boot ended.
+- **Routing.** Single requests are matched locally with no brain call. In compound requests the brain returns UNKNOWN or the raw phrase for this part; `rescue_intent` re-reads the user's own words.
+
+### Habits, health and the safety gate (2026-12-25)
+
+- `core/habits.py` groups launches at most 20 minutes apart, then looks for app sets that recur within ±90 minutes on at least 4 of the last 7 days. Answers are kept in `data/habits.json` (gitignored). An existing protocol is never overwritten.
+- `core/health.py` reads `/sys` and psutil. `Watcher` checks every 10 s and notifies once per half hour per problem (disk: once a day).
+- `core/safety.py` runs in `_dispatch`, so protocols, habits and plans pass it too. It closed three gaps: create, write and move could overwrite silently; WRITE_FILE skipped path validation; delete was permanent (now `gio trash`). **Not tested for real yet:** `gio trash`, especially on the NTFS drive, and the desktop notification.
+
 ### GPU overheating (2026-12-23)
 
 The laptop powered off at 23:20 with `amdgpu 0000:03:00.0: GPU over temperature range (SW CTF)`: the RX 6500M reached its critical temperature while the routing test ran ~100 brain calls back to back, and the driver shut the system down. NOVA never ran a shutdown command. Measured afterwards: under a brain burst the junction goes from ~70 °C to 100-101 °C (critical 100, emergency 105) within seconds; idle VRAM sits at ~74 °C. The same test on the Vega iGPU (`NOVA_BRAIN_DEVICE=Vulkan0 NOVA_BRAIN_MEM=6G`) peaked at ~81 °C on every sensor, at roughly 2-3× slower answers.
@@ -176,6 +192,8 @@ The laptop powered off at 23:20 with `amdgpu 0000:03:00.0: GPU over temperature 
 | Unit tests (`pytest linux`) | 72/72 |
 | Routing, 71 spoken commands across every feature incl. 16 typo'd ones, real Qwen, nothing executed (`bench/capabilities.py`) | 71/71 (first run 45/55 before fixes) |
 | Routing after the casual-speech and edge-case work: 102 cases incl. 23 casual/edge and 9 multi-turn, brain on the Vega (2026-12-24) | 102/102 (100/102 in the full run; the 2 misses were fixed and rechecked singly) |
+| Unit tests, 2026-12-25 (app history, habits, health, safety added) | 129/129 |
+| Routing incl. 8 app-history cases, brain on the Vega (2026-12-25) | 109/110. The miss was a 60 s timeout on the first, cold brain call. Run before the health, habit and safety code was added. |
 | Live actions (`bench/live_system.py`): files, safety refusals, volume, clipboard, app lookup, web, news, NOVA end to end, vision | 34/36. The 2 failures (window list, screenshot) need the log out and in. |
 
 Timings with a free GPU: create a folder 2-19 s (first command warms the cache), question 5.5 s, news briefing 4.5 s, reading a screenshot 13 s; regex-matched commands are instant.

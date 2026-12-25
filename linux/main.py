@@ -47,6 +47,16 @@ def _confirm(prompt: str) -> bool:
     return ans in ("y", "yes", "yeah", "yep", "sure", "do it")
 
 
+def _heads_up(text: str) -> None:
+    """Health warning: desktop notification, so it is seen even when NOVA is not in front."""
+    import subprocess
+    try:
+        subprocess.Popen(["notify-send", "--app-name=NOVA", "--urgency=critical", "NOVA: heads up", text],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError as e:
+        logger.warning(f"notification failed: {e}: {text}")
+
+
 def build(confirm=_confirm):
     """Wire config, LLM, context and commander. Returns the Commander."""
     cfg = load_config(str(ROOT / "config" / "config.yaml"))
@@ -73,6 +83,9 @@ def main() -> None:
         print(f"🤖 {r.speech_text or r.message}")
         return
     print("🎤 NOVA (text mode) — type a command, 'quit' to exit.")
+    print(f"🤖 {commander.startup_message()}")
+    from core.health import Watcher
+    Watcher(_heads_up, greeted=True).start()
     while True:
         try:
             text = input("you › ").strip()

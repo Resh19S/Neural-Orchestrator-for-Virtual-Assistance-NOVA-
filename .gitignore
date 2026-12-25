@@ -24,3 +24,4 @@ data/models/
 data/search_history.json
 data/usage_history.json
 data/hud_prefs.json
+linux/data/habits.json
