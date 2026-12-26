@@ -18,8 +18,10 @@ os.chdir(ROOT)
 sys.path.insert(0, str(ROOT))
 
 from config.settings import load_config  # noqa: E402
+from terminal_ui import TerminalUI  # noqa: E402
 
 logger = logging.getLogger("nova")
+ui = TerminalUI()
 
 
 def _setup_logging(level: str = "INFO") -> None:
@@ -29,7 +31,7 @@ def _setup_logging(level: str = "INFO") -> None:
     fh = logging.FileHandler(log_dir / "nova.log", encoding="utf-8")
     fh.setLevel(getattr(logging, level.upper(), logging.INFO))
     fh.setFormatter(logging.Formatter("%(asctime)s %(name)s %(levelname)s %(message)s"))
-    ch = logging.StreamHandler()
+    ch = logging.StreamHandler(ui)
     ch.setLevel(logging.WARNING)
     ch.setFormatter(logging.Formatter("%(levelname)s %(name)s: %(message)s"))
     root = logging.getLogger()
@@ -40,11 +42,7 @@ def _setup_logging(level: str = "INFO") -> None:
 
 def _confirm(prompt: str) -> bool:
     """Ask the user yes/no on the keyboard (stands in for voice confirmation)."""
-    try:
-        ans = input(f"⚠️  {prompt} [y/N] ").strip().lower()
-    except EOFError:
-        return False
-    return ans in ("y", "yes", "yeah", "yep", "sure", "do it")
+    return ui.confirm(prompt)
 
 
 def _heads_up(text: str) -> None:
@@ -82,13 +80,14 @@ def main() -> None:
         r = commander.handle(" ".join(sys.argv[1:]))
         print(f"🤖 {r.speech_text or r.message}")
         return
-    print("🎤 NOVA (text mode) — type a command, 'quit' to exit.")
-    print(f"🤖 {commander.startup_message()}")
+    ready = commander.llm.local.is_available()
+    ui.intro("brain ready" if ready else "brain not running: only simple commands work. Start linux/bin/nova-brain", ok=ready)
+    ui.reply(ui.think(commander.startup_message))
     from core.health import Watcher
     Watcher(_heads_up, greeted=True).start()
     while True:
         try:
-            text = input("you › ").strip()
+            text = ui.prompt().strip()
         except (EOFError, KeyboardInterrupt):
             print()
             break
@@ -97,11 +96,14 @@ def main() -> None:
         if text.lower() in ("quit", "exit"):
             break
         try:
-            r = commander.handle(text)
-            print(f"🤖 {r.speech_text or r.message}")
+            r = ui.think(lambda: commander.handle(text))
+            ui.reply(r.speech_text or r.message, ok=r.success)
+        except KeyboardInterrupt:
+            ui.reply("Stopped waiting. Anything already started may still finish.", ok=False)
         except Exception as e:
             logger.exception("command failed")
-            print(f"❌ Error: {e}")
+            ui.reply(f"Error: {e}", ok=False)
+    ui.goodbye()
 
 
 if __name__ == "__main__":
