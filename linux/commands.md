@@ -51,7 +51,7 @@ curl http://127.0.0.1:8090/health
 | `NOVA_HUD=0 python3 linux/main.py` | simple prompt instead of the orb |
 | `NOVA_MOTION=0 python3 linux/main.py` | simple prompt, no animation |
 
-The orb needs a window of at least 80 x 24.
+The orb needs a window of at least 80 x 24. From 104 columns wide, the sides also show graphs, disks, open apps, workspaces and protocols.
 
 ## Keys inside NOVA
 

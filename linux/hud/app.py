@@ -33,6 +33,7 @@ from hud.stats import Sampler, Stats
 logger = logging.getLogger(__name__)
 
 MIN_COLS, MIN_ROWS = 80, 24
+FULL_COLS = 104             # from here on, whole columns of information
 FPS_ACTIVE, FPS_IDLE, FPS_AWAY = 20, 10, 3      # away = another window is in front (a game)
 ACTIVE_S = 4
 REVEAL_S = 1.0
@@ -288,14 +289,19 @@ class Hud:
         grid = [[(" ", TEXT)] * cols for _ in range(rows)]
         talk = max(5, min(12, rows // 4))
         orb_rows = rows - talk - 4
-        side = 26 if cols >= 96 else 22
-        orb_cols = min(cols - 2 * side + 10, orb_rows * 2 + 4)
+        full = cols >= FULL_COLS            # room for whole columns beside the orb
+        side = min(34, 28 + (cols - FULL_COLS) // 8) if full else 26 if cols >= 96 else 22
+        orb_cols = min(cols - 2 * side + (-6 if full else 10), orb_rows * 2 + 4)
         left = (cols - orb_cols) // 2
         for y, row in enumerate(self.orb.draw(orb_cols, orb_rows)):
             grid[y][left:left + orb_cols] = row
         s = self.stats.latest
-        self._panel(grid, 2, 1, side, "SYSTEM", self._system(s, side))
-        self._panel(grid, cols - side - 2, 1, side, "COMPUTE", self._compute(s, side))
+        self._column(grid, 2, side, orb_rows, [("SYSTEM", self._system(s, side))] + ([
+            ("LOAD", self._graphs((("CPU", "cpu", ICE), ("RAM", "ram", GREEN)), side)),
+            ("DISKS", self._disks(s, side)), ("NETWORK", self._network(s)), ("OPEN NOW", self._apps(s, side))] if full else []))
+        self._column(grid, cols - side - 2, side, orb_rows, [("COMPUTE", self._compute(s, side))] + ([
+            ("HEAT", self._graphs((("CPU", "cpu_c", AMBER), ("RX", "gpu_c", RED)), side)),
+            ("WORKSPACES", self._names(s.workspaces, side, "item")), ("PROTOCOLS", self._names(s.protocols, side, "step"))] if full else []))
         self._status(grid, orb_rows, cols)
         self._talk(grid, orb_rows + 1, talk, cols)
         self._input(grid, rows - 2, cols)
@@ -315,6 +321,71 @@ class Hud:
                 grid[y][x + 1] = ("", rgb)
             x += n
         return x
+
+    def _column(self, grid: list, x: int, width: int, height: int, blocks: list) -> None:
+        """Blocks under each other. The last one that fits is shortened, the rest are left out."""
+        y = 1
+        for title, lines in blocks:
+            room = height - y - 1
+            if not lines:
+                continue
+            if room < min(len(lines), 2):
+                break
+            if len(lines) > room:
+                lines = lines[:room - 1] + [[(f"+ {len(lines) - room + 1} more", FAINT)]]
+            self._panel(grid, x, y, width, title, lines)
+            y += len(lines) + 2
+
+    def _graphs(self, wanted: tuple, width: int) -> list:
+        """The last minutes as small braille graphs, two rows each."""
+        lines = []
+        for name, key, rgb in wanted:
+            cells = width - 5
+            values = list(self.stats.history[key])[-cells * 2:]
+            values = [0.0] * (cells * 2 - len(values)) + values
+            for row in (1, 0):
+                text = ""
+                for i in range(0, cells * 2, 2):
+                    bits = 0
+                    for side, v in enumerate(values[i:i + 2]):
+                        dots = max(1 if v else 0, round(max(0.0, min(1.0, v)) * 8)) - row * 4
+                        bits |= sum((0x40, 0x04, 0x02, 0x01)[d] << (0, (1, 3, 3, 3)[d])[side] for d in range(max(0, min(4, dots))))
+                    text += chr(0x2800 + bits)
+                lines.append([(f"{name if row else '':<5}", DIM), (text, rgb)])
+        return lines
+
+    def _disks(self, s: Stats, width: int) -> list:
+        """How full each drive is."""
+        return [[(f"{name:<8}", DIM), *self._bar(used, width - 14, 0.85, 0.95), (f" {free:4.0f}G", TEXT), ("", FAINT)]
+                for name, used, free in s.disks]
+
+    @staticmethod
+    def _network(s: Stats) -> list:
+        """Speed now, and how long the laptop has been on."""
+        hours, minutes = int(s.uptime // 3600), int(s.uptime % 3600 // 60)
+        return [[("DOWN ", DIM), (f"{s.down:5.1f} MB/s", TEXT)], [("UP   ", DIM), (f"{s.up:5.1f} MB/s", TEXT)],
+                [("ON FOR ", DIM), (f"{hours}h {minutes:02d}m", TEXT)]]
+
+    @staticmethod
+    def _names(items: list, width: int, unit: str) -> list:
+        """Saved protocols or workspaces with their size."""
+        rows = []
+        for name, count in items:
+            size = f"{count} {unit}{'s' * (count != 1)}"
+            name = clean(name)[:width - 11]
+            rows.append([("· ", AMBER), (f"{name:<{width - 10}}", TEXT), (f"{size:>8}", FAINT)])
+        return rows
+
+    @staticmethod
+    def _apps(s: Stats, width: int) -> list:
+        """Open apps and for how long."""
+        rows = []
+        for name, age in s.apps:
+            m = int(age // 60)
+            since = f"{m // 60}h {m % 60:02d}m" if m >= 60 else f"{m}m"
+            name = clean(name)[:width - 11]
+            rows.append([("· ", ICE), (f"{name:<{width - 10}}", TEXT), (f"{since:>8}", FAINT)])
+        return rows
 
     def _panel(self, grid: list, x: int, y: int, width: int, title: str, lines: list) -> None:
         """A corner block: title with a thin rule, then rows of (text, colour) pieces."""

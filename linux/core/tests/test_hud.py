@@ -161,3 +161,13 @@ def test_verdict_and_sleeping_card(tmp_path):
     (tmp_path / "power/runtime_status").write_text("suspended\n")
     (tmp_path / "gpu_busy_percent").write_text("50")
     assert read_card(tmp_path) == Card(asleep=True)
+
+
+def test_side_columns_show_saved_things_and_shorten_when_low(hud):
+    hud.stats.latest = Stats(6, 16, disks=[("LINUX", .3, 100)], apps=[("Opera GX", 4000), ("Discord", 60)],
+                             workspaces=[("chill", 3)], protocols=[(f"p{i}", 1) for i in range(30)])
+    for v in (0, .5, 1):
+        hud.stats.history["cpu"].append(v)
+    big = "\n".join(screen(hud, 130, 50))
+    assert all(w in big for w in ("WORKSPACES", "chill", "Opera GX", "1h 06m", "LINUX", "more", "LOAD"))
+    assert "WORKSPACES" not in "\n".join(screen(hud, 90, 30))
