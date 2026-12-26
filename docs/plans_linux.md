@@ -106,7 +106,7 @@ Suggested: 1 and 4 first (measure them), then 2.
 - Linux code goes in `linux/`; Windows code in the repo root stays unchanged.
 - Front ends call `Commander.handle()`, not `process()`.
 - Never run long brain tests on the RX 6500. Use `NOVA_BRAIN_DEVICE=Vulkan0 NOVA_BRAIN_MEM=6G linux/bin/nova-brain`.
-- Try NOVA by hand: start the brain as above, then `python3 linux/main.py` in a second terminal.
+- Commands for starting, stopping and testing NOVA: `linux/commands.md`.
 - Tests that open real windows: tell the user first. `bench/live_system.py` needs their permission for each run.
 - Gemini: free tier only. Never read the prepaid key.
 - Unit tests: `pip install pytest psutil requests pyyaml`, then `cd linux && pytest`. These work in the cloud. The brain, `bench/` and anything using GNOME need the laptop; say so when something was not tested there.

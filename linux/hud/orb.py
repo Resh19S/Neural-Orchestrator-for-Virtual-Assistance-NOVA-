@@ -104,12 +104,13 @@ class Orb:
             self.flat.append((pts, rad, weight, speed))
 
         top, low = [(3.5, 5.9)], [(0.55, 2.75)]
-        for i in range(5):                                      # heavy broken shells
-            arcs(0.90 + i * 0.024, top + low, 0.80, 0.16, 0.9)
+        for i in range(4):                                      # heavy broken shells
+            arcs(0.89 + i * 0.034, top + low, 0.82, 0.16, 0.9)
         for i in range(3):
-            arcs(0.80 + i * 0.022, [(0.2, 1.5), (2.2, 3.9), (4.6, 6.0)], 0.72, -0.24, 0.7)
-        arcs(0.47, [(0, 6.3)], 0.9, 0.5, 0.8)
-        for _ in range(int(16 + radius / 2)):                   # circuit traces on a sphere
+            arcs(0.76 + i * 0.036, [(0.2, 1.5), (2.2, 3.9), (4.6, 6.0)], 0.72, -0.24, 0.7)
+        for i in range(2):
+            arcs(0.46 + i * 0.05, [(0, 6.3)], 0.82, 0.5 - i * 0.7, 0.7)
+        for _ in range(int(22 + radius * 0.8)):                   # circuit traces on a sphere
             th, ph, pts = r.uniform(0, 2 * math.pi), math.acos(r.uniform(-0.95, 0.95)), []
             for _ in range(r.randint(3, 7)):
                 along, length = r.random() < 0.6, r.uniform(0.05, 0.2)
@@ -121,11 +122,11 @@ class Orb:
                         ph = max(0.15, min(3.0, ph + sign * step))
                     pts.append((0.76 * math.sin(ph) * math.cos(th), 0.76 * math.cos(ph), 0.76 * math.sin(ph) * math.sin(th)))
             self.solid.append((pts, 0.76, 0.62, "sphere", 0.0))
-        for i in range(8):                                      # the tangled core
-            rad = 0.14 + 0.03 * i
-            n = max(10, int(2 * math.pi * rad / step * 0.8))
+        for i in range(12):                                     # the tangled core
+            rad = 0.05 + 0.032 * i
+            n = max(8, int(2 * math.pi * rad / step * 0.85))
             pts = [(math.cos(a) * rad, math.sin(a) * rad, 0.0) for a in (k / n * 2 * math.pi for k in range(n)) if r.random() < 0.86]
-            self.solid.append((pts, rad, 0.75, "core", i * 0.8))
+            self.solid.append((pts, rad, 0.66, "core", i * 0.8))
         for i in range(3):                                      # the band around the middle
             rad = 0.955 + i * 0.02
             n = int(2 * math.pi * rad / step)
@@ -191,9 +192,8 @@ class Orb:
         cells = [[(" ", dark)] * cols for _ in range(rows)]
         for i, b in enumerate(bits):
             if b:
-                cells[i // cols][i % cols] = (chr(0x2800 + b), shades[min(SHADES - 1, int(light[i] * 2.7))])
+                cells[i // cols][i % cols] = (chr(0x2800 + b), shades[min(SHADES - 1, int(light[i] * 2.3))])
         self._letter_ring(cells, cols, rows, radius * breath, 0.61, 0.32, mix(dark, accent, 0.55 + 0.45 * min(1.0, glow[14])))
-        self._name(cells, cols, rows, mix(accent, hot, 0.35 + 0.65 * self.energy))
         return cells
 
     def _letter_ring(self, cells: list, cols: int, rows: int, radius: float, at: float, speed: float, rgb: tuple) -> None:
@@ -206,11 +206,3 @@ class Orb:
             col, row = int(cols / 2 + math.cos(a) * at * radius / 2), int(rows / 2 + math.sin(a) * at * radius / 4)
             if 0 <= col < cols and 0 <= row < rows:
                 cells[row][col] = (self.letters[i], rgb)
-
-    def _name(self, cells: list, cols: int, rows: int, rgb: tuple) -> None:
-        """N.O.V.A in the heart of it."""
-        name = "N.O.V.A"
-        left = cols // 2 - len(name) // 2
-        if self.age > 1.2 and left > 0:
-            for i, ch in enumerate(f" {name} "):
-                cells[rows // 2][left - 1 + i] = (ch, rgb)
