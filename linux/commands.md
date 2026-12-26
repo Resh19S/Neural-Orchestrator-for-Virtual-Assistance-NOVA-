@@ -87,7 +87,7 @@ git pull origin claude/nova-linux-advanced-1766200000                       # ge
 ## Tests
 
 ```
-pip install --user pytest             # once
+sudo dnf install python3-pytest       # once
 (cd linux && python3 -m pytest -q)    # a few seconds, no brain needed
 python3 linux/bench/capabilities.py   # 110 commands, needs the brain, opens nothing
 ```
