@@ -134,3 +134,30 @@ def test_clock_time_is_respected(text, lo):
 def test_eleven_pm_when_everything_was_closed():
     s = ah.AppSession("x.Opera", datetime(2026, 12, 25, 21, 1), datetime(2026, 12, 25, 22, 19), "", "b", False)
     assert ah.answer("list", "last night at 11pm", now=datetime(2026, 12, 26, 13, 13), data=[s]).startswith("Nothing was open")
+
+
+@pytest.mark.parametrize("before,text,action,name", [
+    ([], "delete research workspace", "WORKSPACE_OP", "research"),
+    ([], "delete the research workspace", "WORKSPACE_OP", "research"),
+    ([], "delete workspace research", "WORKSPACE_OP", "research"),
+    (["list my workspaces"], "delete research", "WORKSPACE_OP", "research"),
+    (["list my workspaces"], "delete the dev one", "WORKSPACE_OP", "dev"),
+    (["list my protocols"], "delete dev", "MEMORY_OP", "dev"),
+    ([], "delete the work protocol", "MEMORY_OP", "work")])
+def test_deleting_by_name_follows_the_conversation(nova, monkeypatch, before, text, action, name):
+    for b in before:
+        nova.handle(b)
+    seen = []
+    monkeypatch.setattr(nova, "_dispatch", lambda i, t: seen.append(i) or cm.CommandResult(True, "ok"))
+    nova.handle(text)
+    p = seen[0]["parameters"]
+    assert (seen[0]["action"], p.get("name") or p.get("target")) == (action, name)
+
+
+def test_delete_without_context_is_not_taken_for_a_workspace(nova):
+    assert cm._delete_routine("delete research", []) is None      # may be a folder
+
+
+def test_deleting_a_protocol_asks_and_no_keeps_it(nova):
+    nova.handle("delete the work protocol")
+    assert nova.asked and pm.get("work")

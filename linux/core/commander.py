@@ -479,9 +479,10 @@ class Commander:
                 logger.info(f"✨ completed '{verb}' → '{text}'")
         from core import app_history, casual, health, protocol_request
         pre_intent = None
+        recent = self.context.get_recent(3)
         new_protocol = protocol_request.parse(text)
         casual_hit = {"action": "SAVE_PROTOCOL", "parameters": {"name": new_protocol["name"]}, "needs_response": False,
-                      "response_text": ""} if new_protocol else _named_routine(text, self.context.get_recent(3)) or casual.route(text)
+                      "response_text": ""} if new_protocol else _named_routine(text, recent) or _delete_routine(text, recent) or casual.route(text)
         if casual_hit is None and len(app_history.clauses(text)) == 1:
             # "what was open last night", "open the app I was using yesterday"
             history = app_history.parse_query(text)
@@ -2255,6 +2256,37 @@ def _day_greeting() -> str:
     return "Good morning" if 5 <= hour < 12 else "Good afternoon" if 12 <= hour < 17 else "Good evening"
 
 
+def _kind_talked_about(recent: list, kinds: list) -> str:
+    """"protocol" or "workspace", whichever the last turns were about; "" if neither."""
+    return next((k for e in reversed(recent) for k in kinds
+                 if k in f"{e.command_text} {e.result_message}".lower()), "")
+
+
+def _delete_routine(text: str, recent: list) -> Optional[dict]:
+    """
+    "delete the internship workspace", "delete workspace internship", or just "delete
+    internship" after talking about workspaces. Without either hint the name may be a
+    file or folder, so None. The safety gate asks before anything is deleted.
+    """
+    m = re.match(r"^(?:delete|remove|get\s+rid\s+of)\s+(?:my\s+|the\s+)*(?:(protocol|workspace)\s+(?:called\s+|named\s+)?)?"
+                 r"(?:my\s+|the\s+)?([\w'\- ]+?)(?:\s+(protocol|workspace|one))?[.!]*$", text, re.IGNORECASE)
+    if not m:
+        return None
+    from core import spell
+    known = {"protocol": set(protocol_manager.list_protocols()), "workspace": set(workspace_manager._load())}
+    kind = next((k.lower() for k in (m.group(1), m.group(3)) if k and k.lower() in known), "") \
+        or _kind_talked_about(recent, list(known))
+    if not kind:
+        return None
+    said = m.group(2).lower()
+    name = said if said in known[kind] else spell.fix_name((kind,), said)
+    if name not in known[kind]:
+        return None
+    action, params = ("WORKSPACE_OP", {"op": "delete", "name": name}) if kind == "workspace" else \
+        ("MEMORY_OP", {"store": "protocols", "op": "delete", "target": name, "value": "", "extra": {}})
+    return {"action": action, "parameters": params, "needs_response": False, "response_text": ""}
+
+
 def _named_routine(text: str, recent: list) -> Optional[dict]:
     """
     "run work" → the saved protocol or workspace with that name. If both exist, the
@@ -2272,9 +2304,7 @@ def _named_routine(text: str, recent: list) -> Optional[dict]:
         return None
     kind = kinds[0]
     if len(kinds) == 2:
-        said_last = next((k for e in reversed(recent) for k in kinds
-                          if k in f"{e.command_text} {e.result_message}".lower()), None)
-        kind = said_last or ("workspace" if verb == "load" else "protocol")
+        kind = _kind_talked_about(recent, kinds) or ("workspace" if verb == "load" else "protocol")
     return {"action": "EXECUTE_PROTOCOL" if kind == "protocol" else "WORKSPACE_LOAD", "parameters": {"name": name},
             "needs_response": False, "response_text": ""}
 
