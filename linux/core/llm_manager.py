@@ -175,6 +175,8 @@ class LocalBackend:
         self.timed_out = False
         self.too_hot = False
         self.last_timing: dict = {}
+        self.phase = ""     # "", "cooling" or "thinking": what the display shows
+        self.calls = 0      # requests so far; tells brain work from quick commands
 
     def is_available(self, refresh: bool = False) -> bool:
         if self._ok is None or refresh:
@@ -188,6 +190,15 @@ class LocalBackend:
              max_tokens: int = 512, images: Optional[list[bytes]] = None,
              temperature: float = 0.2, schema: Optional[dict] = None) -> Optional[str]:
         """One chat completion. Returns the reply text, or None on failure."""
+        self.calls += 1
+        try:
+            return self._chat(system, user, think, json_mode, max_tokens, images, temperature, schema)
+        finally:
+            self.phase = ""
+
+    def _chat(self, system: str, user: str, think: bool, json_mode: bool, max_tokens: int,
+              images: Optional[list[bytes]], temperature: float, schema: Optional[dict]) -> Optional[str]:
+        """The request behind chat()."""
         content: object = user
         if images:
             content = [{"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(i).decode()}}
@@ -205,11 +216,13 @@ class LocalBackend:
         elif json_mode:
             body["response_format"] = {"type": "json_object"}
         from core import thermal
+        self.phase = "cooling"
         if not thermal.wait_until_cool():
             self.timed_out = True  # reported as "brain too slow" — never pushes a hot GPU further
             self.too_hot = True
             return None
         self.too_hot = False
+        self.phase = "thinking"
         t0 = time.time()
         try:
             r = requests.post(f"{self.url}/v1/chat/completions", json=body, timeout=self.timeout)

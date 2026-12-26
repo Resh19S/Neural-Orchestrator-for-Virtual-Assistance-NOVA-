@@ -95,20 +95,3 @@ def test_long_reply_decodes_completely_and_quickly(ui):
     ui.reply(text)
     assert time.monotonic() - start < 2.5
     assert on_screen(ui.out.getvalue()).split()[1:] == text.split()
-
-
-def test_burst_ends_as_the_name():
-    from terminal_burst import END, HEIGHT, WIDTH, Burst
-    show = Burst()
-    for i in range(100):
-        grid = show.frame(i * 0.03)
-        assert len(grid) == HEIGHT and all(len(row) == WIDTH for row in grid)
-    last = ["".join("#" if ch == "█" else " " for ch, _ in row) for row in show.frame(END)]
-    assert last[4].strip() == "##      ##    ######    ##      ##    ######"
-
-
-def test_burst_fits_or_falls_back(ui, monkeypatch):
-    import os as _os
-    monkeypatch.setattr(tu.shutil, "get_terminal_size", lambda: _os.terminal_size((40, 10)))
-    ui.intro("ready")
-    assert "▀▄▀" in on_screen(ui.out.getvalue()) and "ready" in ui.out.getvalue()

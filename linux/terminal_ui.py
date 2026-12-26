@@ -1,10 +1,10 @@
 """
-NOVA's look in the terminal: an exploding star that becomes the name, a wave while
-it thinks, replies that decode out of symbols. Only the standard library.
+NOVA's simple look, for small windows and NOVA_HUD=0: a wave while it thinks and
+replies that decode out of symbols. The full display is in hud/.
 
 Motion never delays work: quick commands show no spinner, a reply takes at most
 REVEAL_S to appear, and pipes, NO_COLOR or `dumb` terminals get plain text.
-Ctrl+C skips the opening. NOVA_MOTION=0 keeps the colours but turns the movement off.
+NOVA_MOTION=0 keeps the colours but turns the movement off.
 """
 
 import math
@@ -18,12 +18,13 @@ import threading
 import time
 from typing import Callable, TypeVar
 
-from terminal_burst import END, HEIGHT, ICE, SYMBOLS, VIOLET, WHITE, WIDTH, Burst, mix
+from hud.orb import SYMBOLS, mix
 
 T = TypeVar("T")
 
+ICE, VIOLET = (94, 234, 255), (167, 120, 255)
 DIM, AMBER = (90, 100, 125), (255, 184, 92)
-LETTERS = ("█▄ █ █▀█ █ █ ▄▀█",       # for small windows
+LETTERS = ("█▄ █ █▀█ █ █ ▄▀█",
            "█ ▀█ █▄█ ▀▄▀ █▀█")
 SPINNER_DELAY_S = 0.15
 REVEAL_S = 0.7
@@ -87,37 +88,14 @@ class TerminalUI:
 
     # ── Opening and closing ─────────────────────────────────────────────────
     def intro(self, status: str, ok: bool = True) -> None:
-        """The name lights up from the left, a glint runs over it, then the status line."""
+        """The name and the status line."""
         if not self.color:
             print(f"NOVA (text mode): {status}. Type a command, 'quit' to exit.", file=self.out)
             return
-        size = shutil.get_terminal_size()
-        self._cursor(False)
-        try:
-            if size.columns > WIDTH and size.lines > HEIGHT + 6:
-                self._burst()
-            else:
-                self._write("\n" + "".join("  " + "".join(
-                    self.paint(ch, mix(ICE, VIOLET, x / len(row)), bold=True) for x, ch in enumerate(row)) + "\n" for row in LETTERS))
-        finally:
-            self._cursor(True)
+        self._write("\n" + "".join("  " + "".join(
+            self.paint(ch, mix(ICE, VIOLET, x / len(row)), bold=True) for x, ch in enumerate(row)) + "\n" for row in LETTERS))
         dot = self.paint("●", (110, 231, 160) if ok else AMBER)
         self._write(f"\n  {dot} {self.paint(status, DIM)}\n  {self.paint('quit to exit', DIM)}\n\n")
-
-    def _burst(self) -> None:
-        """Play the exploding star and leave the finished name on screen."""
-        show, start, drawn, t = Burst(random.randrange(10_000)), time.monotonic(), False, 0.0
-        while True:
-            t = END if not self.motion else time.monotonic() - start
-            rows = ["".join(ch if ch == " " else self.paint(ch, rgb) for ch, rgb in row) for row in show.frame(t)]
-            self._write((f"\x1b[{HEIGHT}A" if drawn else "") + "".join(f"\r{r}\x1b[K\n" for r in rows))
-            drawn = True
-            if t >= END:
-                return
-            try:
-                time.sleep(FRAME_S)
-            except KeyboardInterrupt:
-                start -= END    # skip to the last picture
 
     def goodbye(self) -> None:
         """A last line on the way out."""

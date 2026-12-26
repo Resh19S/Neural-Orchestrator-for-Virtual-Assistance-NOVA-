@@ -22,6 +22,7 @@ from terminal_ui import TerminalUI  # noqa: E402
 
 logger = logging.getLogger("nova")
 ui = TerminalUI()
+hud = None      # the full-screen display, while it runs
 
 
 def _setup_logging(level: str = "INFO") -> None:
@@ -42,12 +43,14 @@ def _setup_logging(level: str = "INFO") -> None:
 
 def _confirm(prompt: str) -> bool:
     """Ask the user yes/no on the keyboard (stands in for voice confirmation)."""
-    return ui.confirm(prompt)
+    return hud.confirm(prompt) if hud else ui.confirm(prompt)
 
 
 def _heads_up(text: str) -> None:
     """Health warning: desktop notification, so it is seen even when NOVA is not in front."""
     import subprocess
+    if hud:
+        hud.alert(text)
     try:
         subprocess.Popen(["notify-send", "--app-name=NOVA", "--urgency=critical", "NOVA: heads up", text],
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -72,6 +75,27 @@ def build(confirm=_confirm):
     return commander
 
 
+def _run_hud(commander) -> None:
+    """The full-screen display (hud/). NOVA_HUD=0 gives the plain prompt instead."""
+    global hud
+    from core.health import Watcher
+    from hud.app import Hud
+
+    def handle(text: str) -> tuple[str, bool]:
+        r = commander.handle(text)
+        return r.speech_text or r.message, r.success
+
+    hud = Hud(handle, commander.startup_message, commander.llm.local)
+    console = next(h for h in logging.getLogger().handlers if getattr(h, "stream", None) is ui)
+    console.setStream(hud)
+    Watcher(_heads_up, greeted=True).start()
+    try:
+        hud.run()
+    finally:
+        hud = None
+        console.setStream(ui)
+
+
 def main() -> None:
     """Run the REPL (or a single command from argv)."""
     _setup_logging()
@@ -79,6 +103,10 @@ def main() -> None:
     if len(sys.argv) > 1:
         r = commander.handle(" ".join(sys.argv[1:]))
         print(f"🤖 {r.speech_text or r.message}")
+        return
+    from hud.app import fits
+    if ui.motion and fits():
+        _run_hud(commander)
         return
     ready = commander.llm.local.is_available()
     ui.intro("brain ready" if ready else "brain not running: only simple commands work. Start linux/bin/nova-brain", ok=ready)
