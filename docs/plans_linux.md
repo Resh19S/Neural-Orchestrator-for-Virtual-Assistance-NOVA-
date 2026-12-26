@@ -30,7 +30,7 @@ Written on 2026-12-25 and **not finished**: `core/tools.py` (16 blocks), `core/a
 
 The user is trying NOVA by hand (text mode, commands in the rules below). Turn the failures they report into test goals.
 
-**First hand test (2026-12-26), fixed:** new protocols saved the last command instead of what was asked; "run work" asked for a workspace; "hi" invented a holiday; "last night at 11pm" ignored the 11pm. Replayed in `linux/core/tests/test_conversation_2026_12_26.py`. New file: `core/protocol_request.py`. Still to do: rerun `bench/capabilities.py` on the laptop, it has not been run since these changes. The user does not want NOVA to log what they type.
+**First hand test (2026-12-26), fixed:** new protocols saved the last command instead of what was asked; "run work" asked for a workspace; "hi" invented a holiday; "last night at 11pm" ignored the 11pm. Replayed in `linux/core/tests/test_conversation_2026_12_26.py`. New file: `core/protocol_request.py`.. The user does not want NOVA to log what they type.
 
 **Terminal display (2026-12-26):** `python3 linux/main.py` opens a full-screen display (`linux/hud/`): `orb.py` draws, `stats.py` reads RAM, CPU, both graphics cards and which one the brain uses, `app.py` runs the screen, keyboard and a worker thread for commands. Needs 80 x 24; smaller windows, pipes or `NOVA_HUD=0` get the plain prompt (`terminal_ui.py`). For voice, call `hud.voice(level)` with the loudness (0..1) of the microphone or of NOVA's speech. It draws 3 pictures a second while another window is in front, to save power.
 

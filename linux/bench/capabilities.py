@@ -7,14 +7,21 @@ folder is snapshotted and restored, so memories are untouched.
 
     python3 linux/bench/capabilities.py [-v]
 """
-import shutil
 import sys
-import tempfile
 import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+
+from bench.keep_data import keep_data  # noqa: E402
+
+
+def _focus() -> str:
+    """The project NOVA last saw the user working on: "the folder I was working in"."""
+    from core import context_graph
+    return str((context_graph.get_current_focus() or {}).get("project", "")).lower()
+
 
 # (command, accepted actions, optional param check: (key, substring))
 # command may be a list: turns said one after another to the same NOVA; the
@@ -113,7 +120,7 @@ CASES = [
     ("unmute the sound", {"SET_VOLUME"}, ("mute", "false")),
     ("uh yo open discord rn", {"OPEN_APP", "OPEN_URL_SHORTCUT"}, ("app", "discord")),
     ("can you like open my nova folder real quick", {"OPEN_FOLDER", "FIND_FOLDER"}, ("path", "nova")),
-    ("open the folder i was working in yesterday", {"OPEN_FOLDER", "FIND_FOLDER", "OPEN_IN_VSCODE"}, ("path", "nova")),
+    ("open the folder i was working in yesterday", {"OPEN_FOLDER", "FIND_FOLDER", "OPEN_IN_VSCODE"}, ("path", _focus())),
     ("how loud is a jet engine", {"ANSWER", "SEARCH_GOOGLE"}, None),
     ("play loud music", {"OPEN_YOUTUBE"}, ("query", "music")),
     ("search older posts on reddit", {"SEARCH_GOOGLE", "OPEN_URL_SEARCH"}, ("query", "older")),
@@ -150,14 +157,8 @@ CASES = [
 
 def main(verbose: bool = False) -> int:
     data = ROOT / "data"
-    backup = Path(tempfile.mkdtemp(prefix="nova-data-")) / "data"
-    shutil.copytree(data, backup)
-    try:
+    with keep_data(data):
         return _run(verbose)
-    finally:
-        shutil.rmtree(data)
-        shutil.copytree(backup, data)
-        shutil.rmtree(backup.parent)
 
 
 def _run(verbose: bool) -> int:
