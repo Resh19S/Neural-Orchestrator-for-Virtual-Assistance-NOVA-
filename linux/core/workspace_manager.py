@@ -24,10 +24,11 @@ import logging
 import subprocess
 from pathlib import Path
 from typing import Optional
+from core.paths import DATA
 
 logger = logging.getLogger(__name__)
 
-_DATA_FILE = Path(__file__).parent.parent / "data" / "workspaces.json"
+_DATA_FILE = DATA / "workspaces.json"
 
 
 def _load() -> dict:

@@ -19,10 +19,11 @@ from collections import Counter
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
+from core.paths import DATA
 
 logger = logging.getLogger(__name__)
 
-_DATA_FILE = Path(__file__).parent.parent / "data" / "usage_history.json"
+_DATA_FILE = DATA / "usage_history.json"
 
 # Minimum sessions an app combo must appear in before it's suggested
 MIN_SESSIONS = 3

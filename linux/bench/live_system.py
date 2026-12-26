@@ -15,7 +15,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from bench.keep_data import keep_data  # noqa: E402
+from bench.own_data import use_copy  # noqa: E402
+
+use_copy()      # before anything of NOVA is imported
 
 RESULTS: list[tuple[str, bool, str]] = []
 
@@ -132,13 +134,11 @@ def desktop_checks() -> None:
 
 
 def main() -> int:
-    data = ROOT / "data"
-    with keep_data(data):
-        import logging
-        logging.basicConfig(level=logging.CRITICAL)
-        for group in (lambda: files_checks(f"nova_live_{int(time.time())}"), system_checks,
-                      web_checks, brain_checks, desktop_checks):
-            group()
+    import logging
+    logging.basicConfig(level=logging.CRITICAL)
+    for group in (lambda: files_checks(f"nova_live_{int(time.time())}"), system_checks,
+                  web_checks, brain_checks, desktop_checks):
+        group()
     ok = sum(r[1] for r in RESULTS)
     print(f"\n{ok}/{len(RESULTS)} live checks passed")
     return 0 if ok == len(RESULTS) else 1

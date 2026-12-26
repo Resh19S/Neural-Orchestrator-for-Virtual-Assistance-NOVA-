@@ -30,6 +30,7 @@ import requests
 
 from config.settings import LLMConfig, UserProfileConfig
 from config.api_keys import get_gemini_free_key
+from core.paths import DATA
 
 logger = logging.getLogger(__name__)
 
@@ -325,7 +326,7 @@ class LLMManager:
         self.config = config
         self._user_profile = user_profile
         self.local = LocalBackend(config.local_url, config.local_model, timeout=max(config.timeout, 60.0))
-        data_dir = Path(__file__).resolve().parent.parent / "data"
+        data_dir = DATA
         self.cloud = CloudFallback(config, data_dir / "cloud_usage.json")
         self._mem_block = "\n\n".join(filter(None, [_sm.get_context_block(), _cg.get_context_block()]))
         self._system_context = _build_system_context(user_profile, self._mem_block)

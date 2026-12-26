@@ -2,8 +2,8 @@
 Routing capability test: does NOVA pick the right action for each command?
 
 Runs every command through the real Commander + local Qwen, but replaces
-Commander._dispatch with a recorder, so nothing is executed. NOVA's data/
-folder is snapshotted and restored, so memories are untouched.
+Commander._dispatch with a recorder, so nothing is executed. It works on a copy
+of NOVA's data/ folder, so memories are untouched.
 
     python3 linux/bench/capabilities.py [-v]
 """
@@ -14,7 +14,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from bench.keep_data import keep_data  # noqa: E402
+from bench.own_data import use_copy  # noqa: E402
+
+use_copy()      # before anything of NOVA is imported
 
 
 def _focus() -> str:
@@ -156,9 +158,7 @@ CASES = [
 
 
 def main(verbose: bool = False) -> int:
-    data = ROOT / "data"
-    with keep_data(data):
-        return _run(verbose)
+    return _run(verbose)
 
 
 def _run(verbose: bool) -> int:

@@ -25,10 +25,11 @@ import threading
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
+from core.paths import DATA
 
 logger = logging.getLogger(__name__)
 
-_DATA_PATH = Path(__file__).parent.parent / "data" / "context_graph.json"
+_DATA_PATH = DATA / "context_graph.json"
 _WRITE_LOCK = threading.Lock()
 
 _EMPTY_STATE = {

@@ -12,10 +12,11 @@ import json
 import logging
 from pathlib import Path
 from typing import Optional
+from core.paths import DATA
 
 logger = logging.getLogger(__name__)
 
-_PROTOCOLS_FILE = Path(__file__).parent.parent / "data" / "protocols.json"
+_PROTOCOLS_FILE = DATA / "protocols.json"
 
 
 def _load() -> dict:

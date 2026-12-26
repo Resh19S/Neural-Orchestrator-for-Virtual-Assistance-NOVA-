@@ -65,7 +65,7 @@ def test_same_name_follows_the_conversation(nova):
     nova.handle("run dev")
     nova.handle("load dev")
     assert nova.ran == ["youtube", "youtube"]       # protocols were the topic
-    nova.context.clear() if hasattr(nova.context, "clear") else nova.context._history.clear()
+    nova._thread._topic = ""
     nova.handle("load dev")
     assert nova.ran[-1] == "workspace dev"
 
@@ -155,7 +155,7 @@ def test_deleting_by_name_follows_the_conversation(nova, monkeypatch, before, te
 
 
 def test_delete_without_context_is_not_taken_for_a_workspace(nova):
-    assert cm._delete_routine("delete research", []) is None      # may be a folder
+    assert cm._delete_routine("delete research", "") is None      # may be a folder
 
 
 def test_deleting_a_protocol_asks_and_no_keeps_it(nova):
@@ -197,3 +197,60 @@ def test_old_working_on_notes_are_not_told_to_the_brain(tmp_path, monkeypatch):
     monkeypatch.setattr(sm, "_DATA_PATH", f)
     block = sm.get_context_block()
     assert "Ducati" not in block and "NOVA" in block and "networks" in block
+
+
+@pytest.fixture
+def many(nova, monkeypatch):
+    """Protocols: work, dev, rest. Workspaces: internship, chill, dev, gaming. Records what would run."""
+    pm.save("rest", [])
+    monkeypatch.setattr(cm.workspace_manager, "_load", lambda: {k: {} for k in ("internship", "chill", "dev", "gaming")})
+    monkeypatch.setattr(cm, "_is_known_name", lambda n: n in ("discord", "opera", "spotify", "dev", "work"))
+    nova.seen = []
+
+    def dispatch(i, t):
+        p = i["parameters"]
+        nova.seen.append((i["action"], p.get("name") or p.get("target") or p.get("app")))
+        kind = {"WORKSPACE_OP": "workspace", "MEMORY_OP": "protocol", "EXECUTE_PROTOCOL": "protocol"}.get(i["action"], "")
+        return cm.CommandResult(True, f"{kind} done")
+    monkeypatch.setattr(nova, "_dispatch", dispatch)
+    return nova
+
+
+W, P = "WORKSPACE_OP", "MEMORY_OP"
+
+
+@pytest.mark.parametrize("talk,expected", [
+    (["delete internship workspace", "ALSO delete chill"], (W, "chill")),
+    (["delete internship workspace", "also delete dev"], (W, "dev")),
+    (["delete the rest protocol", "also delete dev"], (P, "dev")),
+    (["delete the rest protocol", "also delete chill"], (W, "chill")),      # no such protocol: the workspace, and it asks
+    (["delete internship workspace", "also chill"], (W, "chill")),
+    (["delete internship workspace", "chill as well"], (W, "chill")),
+    (["delete internship workspace", "and chill too"], (W, "chill")),
+    (["delete internship workspace", "also chill", "also dev"], (W, "dev")),
+    (["delete internship workspace", "same for gaming"], (W, "gaming")),
+    (["delete internship workspace", "also the rest protocol"], (P, "rest")),
+    (["close discord", "also opera"], ("CLOSE_APP", "opera")),
+    (["list my workspaces"] + ["mute", "unmute"] * 3 + ["also delete dev"], (W, "dev"))])
+def test_also_carries_action_and_kind(many, talk, expected):
+    for t in talk:
+        many.handle(t)
+    assert many.seen[-1] == expected
+
+
+def test_several_at_once(many):
+    many.handle("list my workspaces")
+    many.handle("delete chill and gaming")
+    assert many.seen[-2:] == [(W, "chill"), (W, "gaming")]
+
+
+@pytest.mark.parametrize("text", ["also what time is it", "thanks too", "also blorp", "and you too", "also it"])
+def test_also_does_not_grab_other_sentences(many, text):
+    many.handle("close discord")
+    assert many._thread.carry(text, cm._is_known_name) is None
+
+
+def test_talking_about_a_folder_ends_the_workspace_topic(many):
+    many.handle("list my workspaces")
+    many._thread.note("open my internship folder", "ok")
+    assert cm._delete_routine("delete internship", many._thread.topic) is None

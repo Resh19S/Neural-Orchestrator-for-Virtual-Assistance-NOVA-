@@ -18,6 +18,7 @@ os.chdir(ROOT)
 sys.path.insert(0, str(ROOT))
 
 from config.settings import load_config  # noqa: E402
+from core.paths import DATA  # noqa: E402
 from terminal_ui import TerminalUI  # noqa: E402
 
 logger = logging.getLogger("nova")
@@ -27,7 +28,7 @@ hud = None      # the full-screen display, while it runs
 
 def _setup_logging(level: str = "INFO") -> None:
     """Log to data/logs/nova.log and warnings+ to the console."""
-    log_dir = ROOT / "data" / "logs"
+    log_dir = DATA / "logs"
     log_dir.mkdir(parents=True, exist_ok=True)
     fh = logging.FileHandler(log_dir / "nova.log", encoding="utf-8")
     fh.setLevel(getattr(logging, level.upper(), logging.INFO))

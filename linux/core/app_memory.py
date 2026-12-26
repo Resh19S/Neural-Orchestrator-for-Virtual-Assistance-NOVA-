@@ -10,10 +10,11 @@ import json
 import logging
 from pathlib import Path
 from typing import Optional
+from core.paths import DATA
 
 logger = logging.getLogger(__name__)
 
-_DATA_FILE = Path(__file__).parent.parent / "data" / "learned_apps.json"
+_DATA_FILE = DATA / "learned_apps.json"
 
 
 def _load() -> dict:

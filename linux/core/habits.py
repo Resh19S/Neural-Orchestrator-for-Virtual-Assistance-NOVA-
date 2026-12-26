@@ -22,10 +22,11 @@ from pathlib import Path
 from typing import Iterable, Optional
 
 from core import app_history as ah
+from core.paths import DATA
 
 logger = logging.getLogger(__name__)
 
-_FILE = Path(__file__).resolve().parent.parent / "data" / "habits.json"
+_FILE = DATA / "habits.json"
 
 LOOKBACK_DAYS = 7
 MIN_DAYS = 4             # seen on 4 days → suggested on the 5th

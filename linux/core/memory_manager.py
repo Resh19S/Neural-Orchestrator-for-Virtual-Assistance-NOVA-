@@ -24,10 +24,11 @@ from pathlib import Path
 from typing import Optional
 
 import yaml
+from core.paths import DATA
 
 logger = logging.getLogger(__name__)
 
-_DATA_DIR   = Path(__file__).parent.parent / "data"
+_DATA_DIR   = DATA
 _CONFIG_DIR = Path(__file__).parent.parent / "config"
 
 _PROTOCOLS_FILE  = _DATA_DIR / "protocols.json"

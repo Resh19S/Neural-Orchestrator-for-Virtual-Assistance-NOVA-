@@ -28,11 +28,13 @@ import system_control.windows_control as windows_control
 import system_control.news_sources as news_sources
 import system_control.web_reader as web_reader
 import core.protocol_manager as protocol_manager
+from core import followup
 import core.app_memory as app_memory
 import core.memory_manager as memory_manager
 import core.search_history as search_history
 import core.workspace_manager as workspace_manager
 import core.quick_urls as quick_urls
+from core.paths import DATA
 
 logger = logging.getLogger(__name__)
 
@@ -98,6 +100,8 @@ class Commander:
         self._last_web_answer: tuple[str, str] = ("", "")  # (query, spoken answer) from the last web search
         self._pending_habit: Optional[dict] = None  # habit offer awaiting yes/no (core/habits.py)
         self._pending_verb: Optional[str] = None  # "open" said alone — next reply names the object
+        self._thread = followup.Thread()  # what "also ..." refers to
+        self._understood = ""  # the current command after clean-up
         self._pending_protocol: Optional[dict] = None  # new protocol waiting for its name or its steps
         self._protocol_stack: list[str] = []  # protocols running now (one may run another, never itself)
 
@@ -107,7 +111,9 @@ class Commander:
         is recorded, so the next turn can refer back to it ("and what about
         france", "open it", "close that too"). Front ends call this.
         """
+        self._understood = ""
         result = self.process(command_text)
+        self._thread.note(self._understood, f"{result.message} {result.speech_text or ''}")
         try:
             if result.needs_speech and result.speech_text:
                 self.context.add_command(command_text, "ANSWER", result.speech_text)
@@ -134,6 +140,12 @@ class Commander:
         # Pre-process: strip politeness, resolve pronouns, normalize separators
         text = preprocess(command_text.strip(), self.context)
         text = _LEAD_IN.sub("", text) or text      # "also delete chill" is "delete chill"
+        if not (self._pending_protocol or self._pending_verb or self._pending_memory_edit):
+            carried = self._thread.carry(re.sub(r"[?]+$", "", command_text), _is_known_name)
+            if carried:
+                logger.info("↪️  continued the last order")
+                text = carried
+        self._understood = text
 
         # ── Nevermind — cancel any pending state immediately ──────────────────
         if re.match(
@@ -480,10 +492,16 @@ class Commander:
                 logger.info(f"✨ completed '{verb}' → '{text}'")
         from core import app_history, casual, health, protocol_request
         pre_intent = None
-        recent = self.context.get_recent(3)
+        topic = self._thread.topic
+        several = _delete_several(text, topic)
+        if several:
+            results = [self.process(one) for one in several]
+            self._understood = text
+            said = " ".join(r.speech_text or r.message for r in results)
+            return CommandResult(all(r.success for r in results), said, True, said)
         new_protocol = protocol_request.parse(text)
         casual_hit = {"action": "SAVE_PROTOCOL", "parameters": {"name": new_protocol["name"]}, "needs_response": False,
-                      "response_text": ""} if new_protocol else _named_routine(text, recent) or _delete_routine(text, recent) or casual.route(text)
+                      "response_text": ""} if new_protocol else _named_routine(text, topic) or _delete_routine(text, topic) or casual.route(text)
         if casual_hit is None and len(app_history.clauses(text)) == 1:
             # "what was open last night", "open the app I was using yesterday"
             history = app_history.parse_query(text)
@@ -1962,7 +1980,7 @@ class Commander:
             # HUD not running/ported yet — persist the mode directly
             import json as _json
             from pathlib import Path as _P
-            f = _P(__file__).resolve().parent.parent / "data" / "hud_prefs.json"
+            f = DATA / "hud_prefs.json"
             try:
                 prefs = _json.loads(f.read_text()) if f.exists() else {}
                 prefs["forced_mode"] = mode
@@ -2269,13 +2287,26 @@ def _day_greeting() -> str:
     return "Good morning" if 5 <= hour < 12 else "Good afternoon" if 12 <= hour < 17 else "Good evening"
 
 
-def _kind_talked_about(recent: list, kinds: list) -> str:
-    """"protocol" or "workspace", whichever the last turns were about; "" if neither."""
-    return next((k for e in reversed(recent) for k in kinds
-                 if k in f"{e.command_text} {e.result_message}".lower()), "")
+def _is_known_name(name: str) -> bool:
+    """An app, place, saved link, protocol or workspace NOVA knows (small typos allowed)."""
+    from core import spell
+    kinds = ("app", "place", "url", "protocol", "workspace")
+    fixed = spell.fix_name(kinds, name).lower()
+    return any(fixed in spell.vocab(k) for k in kinds) or apps.resolve(fixed) is not None
 
 
-def _delete_routine(text: str, recent: list) -> Optional[dict]:
+def _delete_several(text: str, topic: str) -> list[str]:
+    """"delete chill and gaming" about workspaces or protocols → one order for each. [] otherwise."""
+    m = re.match(r"^(?:delete|remove|get\s+rid\s+of)\s+(.+?)(?:\s+(protocol|workspace)s?)?[.!]*$", text, re.IGNORECASE)
+    names = followup.names(m.group(1)) if m else []
+    kind = (m.group(2) or topic).lower() if m else ""
+    if len(names) < 2 or kind not in ("protocol", "workspace"):
+        return []
+    orders = [f"delete {re.sub(r' (?:protocol|workspace)s?$', '', n, flags=re.IGNORECASE)} {kind}" for n in names]
+    return orders if all(_delete_routine(o, kind) for o in orders) else []
+
+
+def _delete_routine(text: str, topic: str) -> Optional[dict]:
     """
     "delete the internship workspace", "delete workspace internship", or just "delete
     internship" after talking about workspaces. Without either hint the name may be a
@@ -2287,12 +2318,16 @@ def _delete_routine(text: str, recent: list) -> Optional[dict]:
         return None
     from core import spell
     known = {"protocol": set(protocol_manager.list_protocols()), "workspace": set(workspace_manager._load())}
-    kind = next((k.lower() for k in (m.group(1), m.group(3)) if k and k.lower() in known), "") \
-        or _kind_talked_about(recent, list(known))
-    if not kind:
+    kind = next((k.lower() for k in (m.group(1), m.group(3)) if k and k.lower() in known), "")
+    explicit = bool(kind)
+    kind = kind or topic
+    if kind not in known:
         return None
     said = m.group(2).lower()
     name = said if said in known[kind] else spell.fix_name((kind,), said)
+    if name not in known[kind] and not explicit:        # talked about protocols, but only a workspace has this name
+        kind = "protocol" if kind == "workspace" else "workspace"
+        name = said if said in known[kind] else spell.fix_name((kind,), said)
     if name not in known[kind]:
         return None
     action, params = ("WORKSPACE_OP", {"op": "delete", "name": name}) if kind == "workspace" else \
@@ -2300,7 +2335,7 @@ def _delete_routine(text: str, recent: list) -> Optional[dict]:
     return {"action": action, "parameters": params, "needs_response": False, "response_text": ""}
 
 
-def _named_routine(text: str, recent: list) -> Optional[dict]:
+def _named_routine(text: str, topic: str) -> Optional[dict]:
     """
     "run work" → the saved protocol or workspace with that name. If both exist, the
     kind talked about last wins, then the verb: "run" a protocol, "load" a workspace.
@@ -2317,7 +2352,7 @@ def _named_routine(text: str, recent: list) -> Optional[dict]:
         return None
     kind = kinds[0]
     if len(kinds) == 2:
-        kind = _kind_talked_about(recent, kinds) or ("workspace" if verb == "load" else "protocol")
+        kind = topic if topic in kinds else ("workspace" if verb == "load" else "protocol")
     return {"action": "EXECUTE_PROTOCOL" if kind == "protocol" else "WORKSPACE_LOAD", "parameters": {"name": name},
             "needs_response": False, "response_text": ""}
 
@@ -2390,7 +2425,7 @@ def _load_forced_mode() -> str:
     """Routing mode saved by SET_MODE (used when no HUD is attached)."""
     import json as _json
     from pathlib import Path as _P
-    f = _P(__file__).resolve().parent.parent / "data" / "hud_prefs.json"
+    f = DATA / "hud_prefs.json"
     try:
         mode = _json.loads(f.read_text()).get("forced_mode", "auto") if f.exists() else "auto"
     except Exception:

@@ -29,11 +29,12 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
+from core.paths import DATA
 
 logger = logging.getLogger(__name__)
 
 CONTEXT_FRESH_S = 2 * 24 * 3600
-_DATA_PATH = Path(__file__).parent.parent / "data" / "session_memory.json"
+_DATA_PATH = DATA / "session_memory.json"
 _MAX_ENTRIES = 200      # cap before oldest low-score entries are pruned
 _MAX_INJECT = 15        # entries injected into each LLM prompt
 _WRITE_LOCK = threading.Lock()
