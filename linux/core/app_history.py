@@ -198,16 +198,50 @@ _WHEN = re.compile(
 )
 
 
+_AT = re.compile(r"\b(?:at|around|by)\s+(?:about\s+)?(\d{1,2})(?:[:.](\d{2}))?\s*([ap])?\.?(?:m\b\.?)?(?:\s*o'?clock)?(?!\s*(?:percent|%|\d))"
+                 r"|\b(\d{1,2})(?:[:.](\d{2}))?\s*([ap])\.?m\b", re.IGNORECASE)
+_AT_SLACK = timedelta(minutes=5)
+
+
 def find_when(text: str) -> str:
-    """The time phrase inside a sentence ("last night"), or ""."""
-    m = _WHEN.search(text)
-    return re.sub(r"\s+", " ", m.group(0).lower()).strip() if m else ""
+    """The time phrase inside a sentence ("last night", "last night at 11pm"), or ""."""
+    m, at = _WHEN.search(text), _AT.search(text)
+    when = re.sub(r"\s+", " ", m.group(0).lower()).strip() if m else ""
+    if not at or re.search(r"\bago$|\bback$|^before|^last (?:session|time|week)|week$|^right now|^currently", when):
+        return when
+    hour, minute, half = (at.group(1), at.group(2), at.group(3)) if at.group(1) else (at.group(4), at.group(5), at.group(6))
+    if int(hour) > 23 or int(minute or 0) > 59:
+        return when
+    clock = f"at {int(hour)}" + (f":{minute}" if minute else "") + (f"{half.lower()}m" if half else "")
+    return f"{when} {clock}".strip()
+
+
+def _at_window(w: str, now: datetime) -> Optional[tuple[datetime, datetime]]:
+    """"last night at 11pm" → a few minutes around that moment. None if it is not in the past."""
+    base, _, clock = w.rpartition("at ")
+    m = re.match(r"(\d{1,2})(?::(\d{2}))?([ap]m)?$", clock)
+    if not m:
+        return None
+    lo, hi = window(base.strip(), now) or (None, None) if base.strip() else (now - timedelta(days=1), now)
+    if lo is None:
+        return None
+    h, minute = int(m.group(1)), int(m.group(2) or 0)
+    hours = [h % 12 + (12 if m.group(3) == "pm" else 0)] if m.group(3) else [h] if h > 12 or h == 0 else [h % 12, h % 12 + 12]
+    start = lo.replace(hour=0, minute=0, second=0, microsecond=0)
+    times = [start + timedelta(days=d, hours=x, minutes=minute) for d in (0, 1) for x in hours]
+    inside = sorted(t for t in times if lo <= t <= hi)
+    if not inside:
+        return None
+    t = inside[-1] if not base.strip() else inside[0]
+    return t - _AT_SLACK, min(now, t + _AT_SLACK)
 
 
 def window(when: str, now: Optional[datetime] = None) -> Optional[tuple[datetime, datetime]]:
     """Time phrase → (from, to). None if it is not a clock window."""
     now = now or datetime.now()
     w = when.lower().strip()
+    if re.search(r"\bat \d", w):
+        return _at_window(w, now)
     day = (now - timedelta(hours=DAY_STARTS_AT)).replace(hour=0, minute=0, second=0, microsecond=0)
 
     def part(d: datetime, name: str) -> tuple[datetime, datetime]:
@@ -333,7 +367,7 @@ def parse_query(text: str) -> Optional[dict]:
 
 def _strip_app(phrase: str, when: str) -> str:
     """"discord open last night" → "discord"."""
-    p = phrase.replace(when, " ") if when else phrase
+    p = _AT.sub(" ", _WHEN.sub(" ", phrase)) if when else phrase
     p = re.sub(r"\b(?:open|running|on|for|up|been|last|app|the|my|opened|closed|used|at)\b", " ", p)
     return re.sub(r"\s+", " ", p).strip()
 
@@ -462,6 +496,9 @@ def answer(op: str, when: str = "", app: str = "", now: Optional[datetime] = Non
                f"{_say_day(s.end or now, now)} until {_clock(s.end or now)}."
     if when in ("right now", "currently", "now"):
         return "Open now: " + _join([f"{label(s.app_id)} (since {_clock(s.start)})" for s, _ in rows[:6]]) + "."
+    if re.search(r"\bat \d", when):       # one moment: when each app ran, not "10 minutes"
+        return f"{_say_when(when)} you had " + _join(
+            [f"{label(s.app_id)} open (since {_clock(s.start)})" for s, _ in rows[:6]]) + "."
     more = f" and {len(rows) - 5} more" if len(rows) > 5 else ""
     return f"{_say_when(when)} you had " + _join(
         [f"{label(s.app_id)} open for {say_duration(t)}" for s, t in rows[:5]]) + more + "."

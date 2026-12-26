@@ -30,6 +30,8 @@ Written on 2026-12-25 and **not finished**: `core/tools.py` (16 blocks), `core/a
 
 The user is trying NOVA by hand (text mode, commands in the rules below). Turn the failures they report into test goals.
 
+**First hand test (2026-12-26), fixed:** new protocols saved the last command instead of what was asked; "run work" asked for a workspace; "hi" invented a holiday; "last night at 11pm" ignored the 11pm. Replayed in `linux/core/tests/test_conversation_2026_12_26.py`. New file: `core/protocol_request.py`. Still to do: rerun `bench/capabilities.py` on the laptop, it has not been run since these changes. The user does not want NOVA to log what they type.
+
 ## Where things stand
 
 | Piece | State |

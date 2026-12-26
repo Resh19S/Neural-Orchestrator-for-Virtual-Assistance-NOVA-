@@ -98,6 +98,8 @@ class Commander:
         self._last_web_answer: tuple[str, str] = ("", "")  # (query, spoken answer) from the last web search
         self._pending_habit: Optional[dict] = None  # habit offer awaiting yes/no (core/habits.py)
         self._pending_verb: Optional[str] = None  # "open" said alone — next reply names the object
+        self._pending_protocol: Optional[dict] = None  # new protocol waiting for its name or its steps
+        self._protocol_stack: list[str] = []  # protocols running now (one may run another, never itself)
 
     def handle(self, command_text: str) -> CommandResult:
         """
@@ -147,6 +149,7 @@ class Commander:
             self._pending_rich_suggestion = None
             self._pending_verb = None
             self._pending_habit = None
+            self._pending_protocol = None
             return CommandResult(True, "Cancelled", True, "Got it, never mind.")
 
         # ── Pending URL overwrite confirmation ───────────────────────────────────
@@ -171,6 +174,15 @@ class Commander:
         if self._pending_habit:
             offer, self._pending_habit = self._pending_habit, None
             answer = self._answer_habit(offer, text)
+            if answer is not None:
+                return answer
+            if _PURE_GREETING.match(text):      # "hi" is no answer: the offer stays open
+                self._pending_habit = offer
+
+        # ── New protocol: the user is giving its name or what it should do ────
+        if self._pending_protocol:
+            req, self._pending_protocol = self._pending_protocol, None
+            answer = self._answer_protocol(req, text)
             if answer is not None:
                 return answer
 
@@ -386,14 +398,6 @@ class Commander:
             pme = self._pending_memory_edit
             self._pending_memory_edit = None
 
-            # Special case: user just gave us the name for a new protocol
-            if pme["op"] == "create_protocol_name":
-                protocol_name = text.strip().lower()
-                import core.protocol_manager as _pm
-                _pm.save(protocol_name, [])
-                msg = f"Protocol '{protocol_name}' created. Run some commands then say 'save protocol {protocol_name}' to add steps to it."
-                return CommandResult(True, msg, True, msg)
-
             result_str = memory_manager.handle(
                 store=pme["store"],
                 op=pme["op"],
@@ -418,7 +422,11 @@ class Commander:
                 apps_str = format_suggestion_prompt(suggestions)
                 speech = f"Hey. Based on your recent sessions, want me to set up your usual workspace? That's {apps_str}."
                 return CommandResult(True, "Startup suggestion offered", True, speech)
-            # No startup pattern yet — answer the greeting briefly (1-2 sentences max)
+            # A plain "hi" needs no brain: a 4B model invents small talk (holidays, old projects)
+            if _PURE_GREETING.match(text):
+                speech = f"{_day_greeting()}, Sir. What can I do for you?"
+                return CommandResult(True, "Greeting", True, speech)
+            # More than a greeting ("hey how are you") — answer briefly
             speech = self.llm.generate_response(text, "", length_hint="brief")
             return CommandResult(True, "Greeting", True, speech)
 
@@ -469,9 +477,11 @@ class Commander:
                                      r"find|delete|remove|show|create|make|set|turn)\b", text, re.I):
                 text = f"{verb} {text}"
                 logger.info(f"✨ completed '{verb}' → '{text}'")
-        from core import app_history, casual, health
+        from core import app_history, casual, health, protocol_request
         pre_intent = None
-        casual_hit = casual.route(text)
+        new_protocol = protocol_request.parse(text)
+        casual_hit = {"action": "SAVE_PROTOCOL", "parameters": {"name": new_protocol["name"]}, "needs_response": False,
+                      "response_text": ""} if new_protocol else _named_routine(text, self.context.get_recent(3)) or casual.route(text)
         if casual_hit is None and len(app_history.clauses(text)) == 1:
             # "what was open last night", "open the app I was using yesterday"
             history = app_history.parse_query(text)
@@ -720,7 +730,10 @@ class Commander:
                 return self._do_execute_protocol(params.get("name", ""))
 
             elif action == "SAVE_PROTOCOL":
-                return self._do_save_protocol(params.get("name", ""))
+                from core import protocol_request
+                asked = protocol_request.parse(original_text)
+                return self._create_protocol(asked or {"name": params.get("name", ""), "body": "", "refers": bool(
+                    re.search(r"\b(?:save|that|this|it|just|did)\b", original_text, re.IGNORECASE))})
 
             elif action == "LIST_PROTOCOLS":
                 return self._do_list_protocols()
@@ -1338,6 +1351,7 @@ class Commander:
 
     def _do_execute_protocol(self, name: str) -> CommandResult:
         if not name:
+            self._pending_verb = "run"      # the next reply names it
             return CommandResult(False, "No protocol name given", True, "Which protocol should I run?")
 
         steps = protocol_manager.get(name)
@@ -1346,7 +1360,18 @@ class Commander:
             hint = f"Available: {', '.join(available)}." if available else "You have no protocols saved yet."
             return CommandResult(False, f"Protocol not found: '{name}'", True, f"I don't have a protocol called {name}. {hint}")
 
+        if name in self._protocol_stack:
+            return CommandResult(False, f"Protocol '{name}' runs itself", True, f"The {name} protocol runs itself, so I stopped.")
+        if not steps:
+            return CommandResult(False, f"Protocol '{name}' is empty", True, f"The {name} protocol has no steps yet.")
         logger.info(f"Executing protocol '{name}' ({len(steps)} steps)")
+        self._protocol_stack.append(name)
+        try:
+            return self._run_protocol_steps(name, steps)
+        finally:
+            self._protocol_stack.pop()
+
+    def _run_protocol_steps(self, name: str, steps: list[dict]) -> CommandResult:
         for i, step in enumerate(steps, start=1):
             intent = {
                 "action": step.get("action", "UNKNOWN"),
@@ -1363,25 +1388,61 @@ class Commander:
         _cg.update_mode(name)
         return CommandResult(True, f"Protocol executed: {name}", True, f"Protocol {name} complete.")
 
-    def _do_save_protocol(self, name: str) -> CommandResult:
+    def _create_protocol(self, req: dict) -> CommandResult:
+        """
+        Save a new protocol from {"name", "body", "refers"} (core/protocol_request.py).
+        Asks for whatever is missing instead of guessing it.
+        """
+        from core import protocol_request, spell
+        name, body = req["name"], req["body"]
+        intents = req.get("intents") or []
+        if not intents and body:
+            intents = [{**i, "parameters": _fix_entity_typos(i["action"], i.get("parameters") or {})}
+                       for i in protocol_request.build_steps(
+                           body, lambda t: _try_local_match(t, self._patterns), self.llm.get_intents,
+                           lambda a: bool(a) and apps.resolve(spell.fix_name(("app",), a)) is not None)]
+            if not intents:
+                self._pending_protocol = {**req, "body": ""}
+                msg = f"I couldn't turn '{body}' into steps. What exactly should it do?"
+                return CommandResult(False, msg, True, msg)
+        elif not intents and req["refers"]:
+            intents = self._last_intents
+            if not intents:
+                return CommandResult(False, "Nothing to save", True,
+                                     "I don't have a recent command to save as a protocol. Tell me what it should do instead.")
         if not name:
-            return CommandResult(False, "No protocol name given", True, "What should I call this protocol?")
+            self._pending_protocol = {**req, "intents": intents}
+            return CommandResult(True, "Awaiting protocol name", True, "What should I call the new protocol?")
+        if not intents:
+            self._pending_protocol = req
+            return CommandResult(True, f"Awaiting steps for '{name}'", True,
+                                 f"What should the {name} protocol do? For example: open discord and set volume to 40.")
 
-        if not self._last_intents:
-            return CommandResult(False, "Nothing to save", True,
-                                 "I don't have a recent command to save as a protocol. Run something first.")
+        steps = protocol_manager.steps_from_intents(intents)
+        if any(s["action"] == "EXECUTE_PROTOCOL" and s["parameters"].get("name") == name for s in steps):
+            msg = f"The {name} protocol can't run itself. Tell me what it should do."
+            self._pending_protocol = {"name": name, "body": "", "refers": False}
+            return CommandResult(False, msg, True, msg)
+        does = protocol_request.describe(steps)
+        if protocol_manager.get(name) and not self._ask_confirmation(f"Replace your {name} protocol with: {does}?"):
+            return CommandResult(False, f"Kept protocol '{name}'", True, f"Okay, I kept the {name} protocol as it was.")
+        if not protocol_manager.save(name, steps):
+            return CommandResult(False, f"Couldn't save protocol '{name}'", True, "There was a problem saving the protocol.")
+        return CommandResult(True, f"Protocol saved: '{name}' ({does})", True, f"Got it. The {name} protocol will: {does}.")
 
-        steps = protocol_manager.steps_from_intents(self._last_intents)
-        if not steps:
-            return CommandResult(False, "No saveable steps", True,
-                                 "The last command didn't have any saveable steps.")
-
-        ok = protocol_manager.save(name, steps)
-        if ok:
-            desc = ", ".join(s["action"] for s in steps)
-            return CommandResult(True, f"Protocol saved: '{name}' ({desc})", True,
-                                 f"Got it. Protocol {name} saved with {len(steps)} step{'s' if len(steps) != 1 else ''}.")
-        return CommandResult(False, f"Couldn't save protocol '{name}'", True, "There was a problem saving the protocol.")
+    def _answer_protocol(self, req: dict, text: str) -> Optional[CommandResult]:
+        """Reply to "what should I call it" / "what should it do". None if it is about something else."""
+        from core import protocol_request
+        again = protocol_request.parse(text)
+        if again:
+            return self._create_protocol(again)
+        if re.match(r"^(?:what|who|why|how|when|where|list|delete|quit|exit)\b", text, re.IGNORECASE):
+            return None
+        if not req["name"]:
+            name = protocol_request.name_only(text)
+            return self._create_protocol({**req, "name": name}) if name else None
+        body = re.sub(r"^(?:it\s+(?:should|will|must)|to|make\s+it)\s+", "", text, flags=re.IGNORECASE)
+        return self._create_protocol({**req, "body": protocol_request._plain(body)})
 
     def _do_list_protocols(self) -> CommandResult:
         names = protocol_manager.list_protocols()
@@ -1528,11 +1589,7 @@ class Commander:
 
         # "add a new protocol" / "create protocol" with no name — ask for name first
         if store_norm in ("protocols", "protocol") and op_norm in ("add", "create", "new", "make") and not target:
-            if self._pending_memory_edit:
-                logger.warning("Commander: overwriting pending_memory_edit with new protocol create request")
-            self._pending_memory_edit = {"store": store, "op": "create_protocol_name", "target": "", "extra": extra}
-            return CommandResult(True, "Awaiting protocol name", True,
-                                 "What should I call the new protocol?")
+            return self._create_protocol({"name": "", "body": "", "refers": False})
 
         # Ops that need a value but none was given — enter pending state
         needs_value_ops = {"add", "add step", "add a step", "rename",
@@ -1577,6 +1634,7 @@ class Commander:
 
     def _do_workspace_load(self, name: str) -> CommandResult:
         if not name:
+            self._pending_verb = "load"     # the next reply names it
             return CommandResult(False, "No workspace name", True, "Which workspace should I load?")
         ok, msg = workspace_manager.launch_workspace(name)
         if not ok:
@@ -2184,6 +2242,41 @@ def _fix_entity_typos(action: str, params: dict) -> dict:
         logger.debug(f"typo fix skipped: {e}")
         return params
     return params if fixed == params[spec[0]] else {**params, spec[0]: fixed}
+
+
+_PURE_GREETING = re.compile(r"^(?:hi+|hey+|hello+|yo|howdy|good\s+(?:morning|evening|afternoon))(?:\s+(?:there|nova|again))*[\s.!,]*$",
+                            re.IGNORECASE)
+
+
+def _day_greeting() -> str:
+    """Good morning / afternoon / evening by the laptop's clock."""
+    from datetime import datetime
+    hour = datetime.now().hour
+    return "Good morning" if 5 <= hour < 12 else "Good afternoon" if 12 <= hour < 17 else "Good evening"
+
+
+def _named_routine(text: str, recent: list) -> Optional[dict]:
+    """
+    "run work" → the saved protocol or workspace with that name. If both exist, the
+    kind talked about last wins, then the verb: "run" a protocol, "load" a workspace.
+    """
+    m = re.match(r"^(run|activate|execute|do|start|launch|load)\s+(?:my\s+|the\s+)?([\w'\- ]+?)(?:\s+one)?[.!]*$", text, re.IGNORECASE)
+    if not m:
+        return None
+    from core import spell
+    verb, said = m.group(1).lower(), m.group(2).lower()
+    protocols, workspaces = set(protocol_manager.list_protocols()), set(workspace_manager._load())
+    name = said if said in protocols | workspaces else spell.fix_name(("protocol", "workspace"), said)
+    kinds = [k for k, names in (("protocol", protocols), ("workspace", workspaces)) if name in names]
+    if not kinds or (verb in ("start", "launch") and apps.resolve(name)):
+        return None
+    kind = kinds[0]
+    if len(kinds) == 2:
+        said_last = next((k for e in reversed(recent) for k in kinds
+                          if k in f"{e.command_text} {e.result_message}".lower()), None)
+        kind = said_last or ("workspace" if verb == "load" else "protocol")
+    return {"action": "EXECUTE_PROTOCOL" if kind == "protocol" else "WORKSPACE_LOAD", "parameters": {"name": name},
+            "needs_response": False, "response_text": ""}
 
 
 _FOLDER_ACTIONS = {"OPEN_FOLDER": "path", "OPEN_IN_VSCODE": "path", "FIND_FOLDER": "name"}
