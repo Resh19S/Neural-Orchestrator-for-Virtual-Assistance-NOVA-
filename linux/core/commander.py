@@ -28,7 +28,7 @@ import system_control.windows_control as windows_control
 import system_control.news_sources as news_sources
 import system_control.web_reader as web_reader
 import core.protocol_manager as protocol_manager
-from core import followup
+from core import followup, understanding
 import core.app_memory as app_memory
 import core.memory_manager as memory_manager
 import core.search_history as search_history
@@ -101,6 +101,8 @@ class Commander:
         self._pending_habit: Optional[dict] = None  # habit offer awaiting yes/no (core/habits.py)
         self._pending_verb: Optional[str] = None  # "open" said alone — next reply names the object
         self._thread = followup.Thread()  # what "also ..." refers to
+        self.memory = understanding.Memory()  # facts of this conversation, in RAM only
+        self._completing = False  # running commands that a loose sentence was turned into
         self._understood = ""  # the current command after clean-up
         self._pending_protocol: Optional[dict] = None  # new protocol waiting for its name or its steps
         self._protocol_stack: list[str] = []  # protocols running now (one may run another, never itself)
@@ -114,6 +116,7 @@ class Commander:
         self._understood = ""
         result = self.process(command_text)
         self._thread.note(self._understood, f"{result.message} {result.speech_text or ''}")
+        self.memory.turn(command_text, result.speech_text or result.message)
         try:
             if result.needs_speech and result.speech_text:
                 self.context.add_command(command_text, "ANSWER", result.speech_text)
@@ -493,6 +496,25 @@ class Commander:
         from core import app_history, casual, health, protocol_request
         pre_intent = None
         topic = self._thread.topic
+        back = re.match(r"^(?:restore|bring\s+back)\s+(?:the\s+|my\s+)?(.+?)\s+(workspace|protocol)$", text, re.IGNORECASE)
+        if back:
+            name, kind = back.group(1).lower(), back.group(2).lower()
+            ok = self.memory.restore(kind, name)
+            msg = f"The {name} {kind} is back." if ok else f"I can't bring {name} back, Sir. I only keep what was deleted since I started."
+            return CommandResult(ok, msg, True, msg)
+        # "open the nova folder in files" = open the nova folder
+        text = re.sub(r"^(open|show)\s+(?:the\s+|my\s+)?([\w./~ -]+?)(?:\s+folder)?\s+in\s+(?:the\s+)?(?:files|file\s+manager|nautilus)$",
+                      r"open \2 folder", text, flags=re.IGNORECASE)
+        told = understanding.report(command_text, self.memory)
+        if told:
+            return CommandResult(True, told, True, told)
+        if not self._completing and understanding.names_a_saved_thing(command_text, self.memory):
+            result = self._complete_and_run(command_text)
+            if result is not None:
+                return result
+        choice = understanding.two_meanings(text, topic)
+        if choice:
+            return CommandResult(True, choice, True, choice)
         several = _delete_several(text, topic)
         if several:
             results = [self.process(one) for one in several]
@@ -517,6 +539,21 @@ class Commander:
                 self._pending_verb = casual_hit.get("ask_verb")
                 return CommandResult(True, casual_hit["reply"], True, casual_hit["reply"])
             pre_intent = casual_hit
+
+        # ── Loose sentence: complete it from the conversation, then run that ──
+        simple = "" if pre_intent or self._completing else understanding.simple_pointer(command_text, self.memory)
+        if simple:
+            self._completing = True
+            try:
+                return self.process(simple)
+            finally:
+                self._completing = False
+        if pre_intent is None and not self._completing:
+            clear = not _needs_gemini(text) and _try_local_match(text, self._patterns) is not None
+            if understanding.is_loose(command_text, self.memory, clear):
+                result = self._complete_and_run(command_text)
+                if result is not None:
+                    return result
 
         # ── Stage 0: Rich parse — runs FIRST for long conversational inputs.
         # Bypasses regex and fuzzy entirely. These layers are designed for short
@@ -620,7 +657,41 @@ class Commander:
         final.end_session = any(r.end_session for r in results)
         return final
 
+    def _complete_and_run(self, said: str) -> Optional[CommandResult]:
+        """A sentence that leans on the conversation. None = route it the normal way."""
+        meaning = understanding.understand(said, self.memory, self.llm.next_step, _is_known_name)
+        if meaning is None:
+            return None
+        if meaning.kind == "unclear":
+            return CommandResult(True, meaning.reply, True, meaning.reply)
+        if meaning.kind == "about_us":
+            return CommandResult(True, f"Answer: {meaning.reply}", True, meaning.reply)
+        closing = [c for c in meaning.commands if re.match(r"(?:close|move)\b", c, re.IGNORECASE)]
+        if closing:     # guessed from the conversation, and it could lose something
+            question = " and ".join(closing)
+            if not self._ask_confirmation(question[:1].upper() + question[1:] + "?"):
+                return CommandResult(True, "Okay, I left it as it was.", True, "Okay, I left it as it was.")
+        self._completing = True
+        try:
+            results = []
+            for command in meaning.commands:
+                results.append(self.process(command))
+                if not results[-1].success:
+                    break
+        finally:
+            self._completing = False
+        self._understood = meaning.commands[-1]
+        if len(results) == 1:
+            return results[0]
+        told = " ".join(f"{(r.speech_text or r.message).rstrip('.')}." for r in results)
+        return CommandResult(all(r.success for r in results), told, True, told)
+
     def _dispatch(self, intent: dict, original_text: str) -> CommandResult:
+        """Run one intent and remember what it did, so "undo that" has something to undo."""
+        params = _fix_entity_typos(intent.get("action", ""), intent.get("parameters") or {})
+        return self.memory.watch(intent.get("action", ""), params, lambda: self._perform(intent, original_text))
+
+    def _perform(self, intent: dict, original_text: str) -> CommandResult:
         """
         Route intent to the correct system_control function.
         Wraps every call so failures return CommandResult instead of raising.
@@ -2256,6 +2327,9 @@ def _fix_entity_typos(action: str, params: dict) -> dict:
             from core import spell
             if m.group(1).lower() == "youtube" or spell.closest(m.group(1), ["youtube"]):
                 params = {**params, "query": params["query"][:m.start()].strip()}
+    key = {"WORKSPACE_LOAD": "name", "WORKSPACE_OP": "name", "EXECUTE_PROTOCOL": "name", "CLOSE_APP": "app", "OPEN_APP": "app"}.get(action)
+    if key and isinstance(params.get(key), str):    # "load the gaming workspace", "close the browser"
+        params = {**params, key: re.sub(r"^(?:the|my)\s+(?=\S)", "", params[key].strip(), flags=re.IGNORECASE)}
     spec = _ENTITY_PARAMS.get(action)
     if not spec or not isinstance(params.get(spec[0]), str) or not params[spec[0]].strip():
         return params

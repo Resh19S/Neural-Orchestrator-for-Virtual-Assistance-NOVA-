@@ -2,7 +2,7 @@
 Routing capability test: does NOVA pick the right action for each command?
 
 Runs every command through the real Commander + local Qwen, but replaces
-Commander._dispatch with a recorder, so nothing is executed. It works on a copy
+Commander._perform with a recorder, so nothing is executed. It works on a copy
 of NOVA's data/ folder, so memories are untouched.
 
     python3 linux/bench/capabilities.py [-v]
@@ -179,10 +179,11 @@ def _run(verbose: bool) -> int:
             return cmod.CommandResult(True, f"Answer: {text}", True, text)
         return cmod.CommandResult(True, f"[stub] {intent.get('action')}", False)
 
-    cmod.Commander._dispatch = fake_dispatch
+    cmod.Commander._perform = fake_dispatch     # below the conversation memory, so follow-ups have facts
     passed, rows = 0, []
     for text, accept, pcheck in CASES:
-        c = nova_main.build(confirm=lambda p: False)
+        # yes only to "Close steam?", asked for follow-ups; nothing is executed here anyway
+        c = nova_main.build(confirm=lambda p: p.startswith(("Close ", "Move ")))
         turns = text if isinstance(text, list) else [text]
         text = " → ".join(turns)
         t0 = time.time()

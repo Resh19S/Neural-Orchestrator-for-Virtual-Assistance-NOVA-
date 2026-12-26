@@ -19,7 +19,7 @@ logger = logging.getLogger(__name__)
 
 EVERY_S = 1.5
 BRAIN_CHECK_EVERY = 4       # × EVERY_S
-SLOW_EVERY = 6              # × EVERY_S: disks, open apps, saved protocols and workspaces
+SLOW_EVERY = 10             # × EVERY_S: disks, open apps, saved protocols and workspaces
 HISTORY = 160               # readings kept for the graphs (4 minutes)
 CARDS = {"0000:08:00.0": "VEGA", "0000:03:00.0": "RX 6500"}
 DEVICES = {"Vulkan0": "VEGA", "Vulkan1": "RX 6500"}     # llama.cpp's names on this laptop

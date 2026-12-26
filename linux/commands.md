@@ -75,6 +75,10 @@ The orb needs a window of at least 80 x 24. From 104 columns wide, the sides als
 | `add a protocol to open discord and sober called gaming` | new protocol |
 | `list my workspaces`, `load dev`, `delete chill workspace` | workspaces |
 | `also chill` | repeats the last action on something else |
+| `nah chill can go too` | loose sentences work after a list or an action; NOVA asks when several things fit |
+| `wait, bring that back` | undoes the last action, also a deleted workspace or protocol, until you quit NOVA |
+| `restore the chill workspace` | the same, by name |
+| `what did you just do` | tells you what it really did |
 | `never mind` | cancels a question |
 
 ## Get and send code

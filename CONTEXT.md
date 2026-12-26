@@ -35,6 +35,8 @@ NOVA is moving to the user's Fedora 44 laptop (GNOME 50 on Wayland, Ryzen 5 5600
 
 **Conversation history:** front ends must call `Commander.handle()`, not `process()`. `handle()` records the turn; without it "close it" and "and what about france" cannot work.
 
+**Loose follow-ups** (`linux/core/understanding.py`): "nah chill can go too", "bring that back". Facts of the conversation live in RAM only; the brain completes the sentence, code checks every name in it, and NOVA asks when several things fit. Scored by `linux/bench/context.py`.
+
 **App history** (`linux/core/app_history.py`): GNOME runs each app in its own systemd unit, and the user journal keeps every start and stop. NOVA reads that live (nothing copied): "what was I using last night", "how long was I on roblox yesterday", "when did I last open discord", "what do I usually open", "open the app that was open last night", "reopen everything I had open before the restart". Several candidates → NOVA asks which. "Open" means running, not in front: a background Discord counts. Files opened from the Files app (e.g. LibreOffice) are logged under Files.
 
 **Habits** (`linux/core/habits.py`): apps opened together around the same time on 4 of the last 7 days → NOVA suggests a protocol. Yes saves it and NOVA offers it at that hour from then on; no is respected for 30 days; three refused offers in a row stop it. Shown at start-up and on "hi".

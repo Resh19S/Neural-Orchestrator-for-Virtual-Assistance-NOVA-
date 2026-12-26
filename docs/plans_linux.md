@@ -30,15 +30,22 @@ Written on 2026-12-25 and **not finished**: `core/tools.py` (16 blocks), `core/a
 
 The user is trying NOVA by hand (text mode, commands in the rules below). Turn the failures they report into test goals.
 
-**First hand test (2026-12-26), fixed:** new protocols saved the last command instead of what was asked; "run work" asked for a workspace; "hi" invented a holiday; "last night at 11pm" ignored the 11pm. Replayed in `linux/core/tests/test_conversation_2026_12_26.py`. New file: `core/protocol_request.py`.. The user does not want NOVA to log what they type.
+**First hand test (2026-12-26), fixed:** new protocols saved the last command instead of what was asked; "run work" asked for a workspace; "hi" invented a holiday; "last night at 11pm" ignored the 11pm. Replayed in `linux/core/tests/test_conversation_2026_12_26.py`. New file: `core/protocol_request.py`. The user does not want NOVA to log what they type.
 
 **Terminal display (2026-12-26):** `python3 linux/main.py` opens a full-screen display (`linux/hud/`): `orb.py` draws, `stats.py` reads RAM, CPU, both graphics cards and which one the brain uses, `app.py` runs the screen, keyboard and a worker thread for commands. Needs 80 x 24; smaller windows, pipes or `NOVA_HUD=0` get the plain prompt (`terminal_ui.py`). For voice, call `hud.voice(level)` with the loudness (0..1) of the microphone or of NOVA's speech. It draws 3 pictures a second while another window is in front, to save power.
+
+**Loose follow-ups (2026-12-26):** `core/understanding.py`. "nah chill can go too", "bring that back", "not that one, the other". `Memory` keeps the last list, the last actions with their undo, and the last 6 exchanges, in RAM only; pointing words reach back 10 minutes. The brain turns a loose sentence into complete commands, code checks every name (one more try, then a question), and the commands run through the normal rules. Clear commands skip the brain. Rules the user chose: never show what NOVA understood; ask before closing or moving something because of a loose sentence (deleting always asks); 7-10 s is fine if it is right.
+
+`bench/context.py` scores 80 conversations in a fake world (3 sets). Before → after: dev 18 → 32 of 32, unseen 14 → 23 of 24, fresh 10 → 22 of 24. Only 21 of 24, the **first** score on `fresh`, is a clean measure; later fixes looked at its misses. Two of the last three misses are right answers the checker did not recognise. About 5-10 s per loose sentence with the brain to itself on the Vega. Known weak spot: "and discord while you're there" sometimes gets a question back. For the next honest score, write new conversations first.
+
+The planner should use this same `Memory`.
 
 ## Where things stand
 
 | Piece | State |
 |---|---|
-| Commands, typos, casual speech, follow-ups | Done, 109 of 110 routing cases (the miss was a 60 s timeout on the first, cold brain call) |
+| Commands, typos, casual speech | Done, 109-110 of 110 routing cases (the brain's answers vary a little between runs) |
+| Loose follow-ups (`core/understanding.py`) | Done, see above |
 | App history from GNOME's log (`core/app_history.py`) | Done, answers checked against the real log |
 | Habits (`core/habits.py`): notice, suggest a protocol, remember the answer, offer at that hour | Done, replayed on real history |
 | System health and heads-ups (`core/health.py`) | Done |

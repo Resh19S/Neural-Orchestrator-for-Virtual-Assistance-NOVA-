@@ -17,6 +17,10 @@ class NoBrain:
     def __init__(self):
         self.intents = None
 
+    def next_step(self, system, user, schema):
+        """No brain for completing loose sentences either."""
+        return None
+
     def get_intents(self, text, context=""):
         assert self.intents is not None, f"brain asked about: {text}"
         return self.intents
