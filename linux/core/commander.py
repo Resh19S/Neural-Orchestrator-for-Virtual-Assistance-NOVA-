@@ -133,6 +133,7 @@ class Commander:
 
         # Pre-process: strip politeness, resolve pronouns, normalize separators
         text = preprocess(command_text.strip(), self.context)
+        text = _LEAD_IN.sub("", text) or text      # "also delete chill" is "delete chill"
 
         # ── Nevermind — cancel any pending state immediately ──────────────────
         if re.match(
@@ -554,7 +555,7 @@ class Commander:
 
             # Conversational follow-up shortcut — saves one API call.
             # Only fires for short follow-ups when last turn was ANSWER.
-            if not has_conjunction and _is_conversational_followup(text, self.context):
+            if not has_conjunction and not _ORDER.match(text) and _is_conversational_followup(text, self.context):
                 logger.debug(f"Conversational follow-up — skipping intent parse")
                 context_str = self.context.get_rich_context()
                 response = self.llm.generate_response(text, context_str)
@@ -563,6 +564,10 @@ class Commander:
             logger.debug(f"Sending to Gemini with rich context: '{text}'")
             context_str = self.context.get_rich_context()
             intents = self.llm.get_intents(text, context_str)
+            if _ORDER.match(text) and all(i.get("action") == "ANSWER" for i in intents):
+                # An order the brain only talked about: nothing happened, so say exactly that
+                msg = f"I haven't done anything, Sir. I didn't understand what '{text}' refers to. Try naming it in full."
+                return CommandResult(False, msg, True, msg)
         else:
             intents = [local_intent]
 
@@ -2244,6 +2249,14 @@ def _fix_entity_typos(action: str, params: dict) -> dict:
         return params
     return params if fixed == params[spec[0]] else {**params, spec[0]: fixed}
 
+
+# Words that only join a command to the one before it
+_LEAD_IN = re.compile(r"^(?:(?:and|also|then|next|now|plus|after\s+that|oh)[\s,]+)+(?=(?:delete|remove|erase|open|close|launch|"
+                      r"start|run|load|move|rename|copy|save|add|create|make|set|play|show|list|find|search|take|lock|turn|mute|"
+                      r"minimi[sz]e|get\s+rid)\b)", re.IGNORECASE)
+# Orders to change something on this laptop. A chat reply to one of these is never a result.
+_ORDER = re.compile(r"^(?:delete|remove|erase|get\s+rid\s+of|open|close|launch|move|rename|install|uninstall|kill|quit|"
+                    r"save|add|clear|empty|lock|minimi[sz]e|(?:turn|switch|shut)\s+(?:\w+\s+)*(?:on|off|down))\b", re.IGNORECASE)
 
 _PURE_GREETING = re.compile(r"^(?:hi+|hey+|hello+|yo|howdy|good\s+(?:morning|evening|afternoon))(?:\s+(?:there|nova|again))*[\s.!,]*$",
                             re.IGNORECASE)

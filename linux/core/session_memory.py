@@ -32,6 +32,7 @@ from typing import Optional
 
 logger = logging.getLogger(__name__)
 
+CONTEXT_FRESH_S = 2 * 24 * 3600
 _DATA_PATH = Path(__file__).parent.parent / "data" / "session_memory.json"
 _MAX_ENTRIES = 200      # cap before oldest low-score entries are pruned
 _MAX_INJECT = 15        # entries injected into each LLM prompt
@@ -187,7 +188,10 @@ def get_context_block() -> str:
         return ""
 
     now_ts = datetime.now().timestamp()
-    ranked = sorted(entries, key=lambda e: _score(e, now_ts), reverse=True)
+    # "Currently working on: ..." is only true for a while; months later it misleads the brain
+    current = [e for e in entries if e.get("type") != "context"
+               or now_ts - datetime.fromisoformat(e["created_at"]).timestamp() < CONTEXT_FRESH_S]
+    ranked = sorted(current, key=lambda e: _score(e, now_ts), reverse=True)
     top = ranked[:_MAX_INJECT]
 
     # Mark accessed

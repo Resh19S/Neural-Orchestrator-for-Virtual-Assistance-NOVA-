@@ -161,3 +161,39 @@ def test_delete_without_context_is_not_taken_for_a_workspace(nova):
 def test_deleting_a_protocol_asks_and_no_keeps_it(nova):
     nova.handle("delete the work protocol")
     assert nova.asked and pm.get("work")
+
+
+def test_also_delete_right_after_a_list(nova):
+    nova.handle("list my workspaces")
+    nova.handle("also delete research")
+    assert nova.asked == ["Delete the research workspace?"]
+
+
+def test_an_order_is_never_answered_with_talk(nova):
+    nova.llm.intents = [{"action": "ANSWER", "parameters": {}, "response_text": "Sir, it has been purged."}]
+    r = nova.handle("delete blorp")
+    assert not r.success and "haven't done anything" in r.speech_text
+
+
+@pytest.mark.parametrize("reply,false_claim", [
+    ("Sir, the 'chill' workspace has been purged from your GNOME session as requested.", True),
+    ("I've deleted the folder.", True), ("I have opened Discord for you.", True),
+    ("Pluto has been removed from the list of planets.", False), ("Octopuses have three hearts.", False),
+    ("The Suez Canal was opened in 1869.", False)])
+def test_chat_cannot_claim_actions(reply, false_claim):
+    from core.llm_manager import _FALSE_CLAIM
+    assert bool(_FALSE_CLAIM.search(reply)) is false_claim
+
+
+def test_old_working_on_notes_are_not_told_to_the_brain(tmp_path, monkeypatch):
+    import json
+    from core import session_memory as sm
+    f = tmp_path / "m.json"
+    entry = {"last_accessed": "2026-05-31T00:50:57", "access_count": 1, "tags": []}
+    f.write_text(json.dumps([
+        {**entry, "id": "1", "type": "context", "content": "Currently working on: Ducati", "created_at": "2026-05-31T00:50:57"},
+        {**entry, "id": "2", "type": "context", "content": "Currently working on: NOVA", "created_at": datetime.now().isoformat()},
+        {**entry, "id": "3", "type": "fact", "content": "Studies networks", "created_at": "2026-05-31T00:50:57"}]))
+    monkeypatch.setattr(sm, "_DATA_PATH", f)
+    block = sm.get_context_block()
+    assert "Ducati" not in block and "NOVA" in block and "networks" in block
